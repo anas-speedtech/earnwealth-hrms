@@ -176,7 +176,7 @@ export default function Sidebar({ role, userName, userEmail, onNavigate }: Sideb
     .toUpperCase();
 
   return (
-    <aside className="flex w-[256px] shrink-0 flex-col border-r border-slate-200/70 bg-white">
+    <aside className="flex h-full w-[256px] shrink-0 flex-col border-r border-slate-200/70 bg-white lg:h-screen">
       {/* Logo */}
       <div className="px-5 pb-4 pt-5">
         <img
