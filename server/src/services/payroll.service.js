@@ -707,6 +707,12 @@ class PayrollService {
           throw new AppError(AppErrorCodes.VALIDATION_ERROR, `Component "${sc.name}" computed a negative amount.`, 400);
         }
         values[key] = amount;
+        // Also key the value under the payhead's short code (e.g. BASIC) so a
+        // sibling formula written as "BASIC*30%" resolves the same way as
+        // "BASIC_SALARY*30%". Without this, code-style references dead-end the
+        // resolver with "Unable to resolve salary component dependencies".
+        const codeUpper = String(sc.payheadCode || '').toUpperCase();
+        if (codeUpper && !(codeUpper in values)) values[codeUpper] = amount;
         computed.push({
           code: sc.payheadCode,
           name: sc.name,
@@ -904,6 +910,10 @@ class PayrollService {
           throw new AppError(AppErrorCodes.VALIDATION_ERROR, `Component "${sc.name}" computed a negative amount.`, 400);
         }
         values[key] = amount;
+        // Same short-code alias as the calculate path: a formula written as
+        // "BASIC*30%" or "BASIC_SALARY*30%" must both resolve in preview too.
+        const codeUpper = String(sc.code || '').toUpperCase();
+        if (codeUpper && !(codeUpper in values)) values[codeUpper] = amount;
         computed.push({ code: sc.code, name: sc.name, type: sc.type, formula: sc.formula || '', monthly: amount, annual: round(amount * 12) });
         pending.delete(sc.name);
         progressed = true;
@@ -2831,6 +2841,11 @@ class PayrollService {
         amount = round(amount);
         if (amount < 0 && type === 'BALANCE') throw new AppError(AppErrorCodes.VALIDATION_ERROR, `Balance component "${sc.name}" would be negative.`, 400);
         values[key] = amount;
+        // Short-code alias (e.g. BASIC -> BASIC) so a sibling formula written
+        // against the payhead code resolves during a payroll run, matching the
+        // calculate/preview paths.
+        const codeUpper = String(sc.payheadCode || sc.name || '').toUpperCase();
+        if (codeUpper && !(codeUpper in values)) values[codeUpper] = amount;
         components.push({ salaryComponentId: sc.id, name: sc.name, type: sc.type, amount, sortOrder: sc.sortOrder });
         pending.delete(key);
         progressed = true;
@@ -2843,7 +2858,15 @@ class PayrollService {
   static validateStructureComponents(components) {
     const seen = new Set();
     const graph = new Map();
+    // The resolver stores each computed value under BOTH its name identifier
+    // ("Basic Salary" -> BASIC_SALARY) and its payhead short code (BASIC), so
+    // a formula may reference either. Validate against the union of both.
     const names = new Set(components.map((component) => PayrollFormulaEngine.identifierFor(component.name)));
+    const references = new Set(names);
+    for (const component of components) {
+      const code = String(component.payheadCode || '').trim().toUpperCase();
+      if (code) references.add(code);
+    }
     let balanceEarnings = 0;
     for (const component of components) {
       const key = PayrollFormulaEngine.identifierFor(component.name);
@@ -2854,7 +2877,7 @@ class PayrollService {
       if (balanceEarnings > 1) throw new AppError(AppErrorCodes.VALIDATION_ERROR, 'Only one earning balance component is allowed.', 400);
       const dependencies = kind === 'FORMULA' ? PayrollFormulaEngine.dependencies(component.formula) : [];
       if (kind === 'FORMULA') {
-        const unknown = dependencies.filter((dependency) => !names.has(dependency));
+        const unknown = dependencies.filter((dependency) => !references.has(dependency));
         if (unknown.length) throw new AppError(AppErrorCodes.VALIDATION_ERROR, `Unknown component reference(s) in ${component.name}: ${unknown.join(', ')}`, 400);
         // Supply harmless values for every known reference so validation
         // checks the whole expression, rather than stopping at its first
@@ -2862,13 +2885,23 @@ class PayrollService {
         try {
           PayrollFormulaEngine.evaluate(component.formula, Object.fromEntries([
             ['CTC', 1], ['MONTHLY_CTC', 1], ['ANNUAL_CTC', 12],
-            ...[...names].map((name) => [name, 1]),
+            ...[...references].map((ref) => [ref, 1]),
           ]));
         } catch (error) {
           throw new AppError(AppErrorCodes.VALIDATION_ERROR, `Invalid formula for ${component.name}: ${error.message}`, 400);
         }
       }
-      graph.set(key, dependencies.filter((dependency) => names.has(dependency)));
+      // Cycle edges follow each reference to the node the resolver will key it
+      // under: a short-code reference maps to that payhead's name-identifier
+      // node; a name reference is its own node.
+      graph.set(key, dependencies
+        .filter((dependency) => references.has(dependency))
+        .map((dependency) => {
+          if (names.has(dependency)) return dependency;
+          const target = components.find((c) => String(c.payheadCode || '').trim().toUpperCase() === dependency);
+          return target ? PayrollFormulaEngine.identifierFor(target.name) : null;
+        })
+        .filter(Boolean));
     }
     const visiting = new Set(); const visited = new Set();
     const visit = (key) => {
