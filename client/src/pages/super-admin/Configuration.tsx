@@ -614,8 +614,9 @@ function CalculationPanel({ payheads, onFormulaSaved }: { payheads: SalaryPayhea
         <p className="mb-4 text-[12px] text-slate-500">
           Each component's formula — e.g. <code className="rounded bg-slate-100 px-1 text-[11px]">CTC*50%</code> — is what the
           Calculate action on an employee's Salary tab evaluates. You can reference <b>CTC</b>, <b>MONTHLY_CTC</b>,
-          <b> ANNUAL_CTC</b>, the component codes (e.g. <b>BASIC</b>, <b>HRA</b>) and the full component names
-          (e.g. <b>BASIC_SALARY</b>). A blank formula means a fixed 0-amount line.
+          <b> ANNUAL_CTC</b>, <b>GROSS</b> (total of all EARNING components) and the component codes
+          (e.g. <b>BASIC</b>, <b>HRA</b>) — full component names work too (e.g. <b>BASIC_SALARY</b>).
+          A blank formula means a fixed 0-amount line.
         </p>
         {payheads.length === 0 ? (
           <p className="py-8 text-center text-[13px] text-slate-400">Add salary components first (Salary Components tab), then set their formulas here.</p>

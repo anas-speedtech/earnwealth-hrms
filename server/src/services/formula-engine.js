@@ -16,12 +16,25 @@ class PayrollFormulaEngine {
     if (!formula) return [];
     return [...new Set((String(formula).match(/[A-Za-z_][A-Za-z0-9_]*/g) || [])
       .map((value) => value.toUpperCase())
-      .filter((value) => !['CTC', 'MONTHLY_CTC', 'ANNUAL_CTC'].includes(value)))];
+      // GROSS is intentionally NOT in this exclusion list: it is a real dependency
+// the resolver must wait on (it only exists once every EARNING has resolved),
+// so "Gross*0.75%" is held until GROSS is populated — the same shape as a
+// reference to a sibling component.
+.filter((value) => !['CTC', 'MONTHLY_CTC', 'ANNUAL_CTC'].includes(value)))];
+  }
+
+  /**
+   * Seed context for whole-expression syntax checks. GROSS is an engine
+   * keyword (sum of the EARNING components — see PayrollService's resolver
+   * loops); it is supplied here so formulas referencing it pass validation.
+   */
+  static keywordContext(extra = {}) {
+    return { CTC: 1, MONTHLY_CTC: 1, ANNUAL_CTC: 12, GROSS: 1, ...extra };
   }
 
   static validate(formula) {
     try {
-      this.evaluate(formula, { CTC: 1, MONTHLY_CTC: 1, ANNUAL_CTC: 12 });
+      this.evaluate(formula, this.keywordContext());
       return { valid: true, dependencies: this.dependencies(formula) };
     } catch (error) {
       return { valid: false, error: error.message, dependencies: this.dependencies(formula) };

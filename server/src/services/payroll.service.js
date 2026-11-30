@@ -688,8 +688,17 @@ class PayrollService {
     const round = (n) => Math.round(n * 100) / 100;
     const pending = new Map(included.map((c) => [c.name, c]));
     const computed = [];
+    // GROSS = total earnings (sum of the EARNING components). It is published
+    // only once every EARNING has resolved, so a DEDUCTION written
+    // "Gross*0.75%" (ESIC etc.) never reads a half-finished total. Earnings
+    // never depend on gross, so this cannot cycle.
+    const publishGross = () => {
+      if ([...pending.values()].some((c) => c.type === 'EARNING')) return;
+      values.GROSS = round(computed.filter((c) => c.type === 'EARNING').reduce((sum, c) => sum + c.monthly, 0));
+    };
     for (;;) {
       let progressed = false;
+      publishGross();
       for (const sc of [...pending.values()]) {
         const key = PayrollFormulaEngine.identifierFor(sc.name);
         let amount;
@@ -727,7 +736,20 @@ class PayrollService {
       }
       if (pending.size === 0) break;
       if (!progressed) {
-        throw new AppError(AppErrorCodes.VALIDATION_ERROR, 'Unable to resolve salary component dependencies. Check the formulas under Calculation.', 400);
+        // Self-diagnosing: name each stuck component and the exact
+        // identifiers it is still waiting on (e.g. "GROSS", "BASIC"), so HR
+        // can fix the offending formula without digging into the engine.
+        const stuck = [...pending.values()].map((sc) => {
+          const isFormula = sc.calculationType === 'FORMULA' || Boolean(sc.formula);
+          const missing = isFormula
+            ? PayrollFormulaEngine.dependencies(sc.formula).filter((dep) => !(dep in values))
+            : [];
+          return missing.length
+            ? `"${sc.name}" needs ${missing.join(' & ')} (formula: ${sc.formula})`
+            : `"${sc.name}"`;
+        });
+        throw new AppError(AppErrorCodes.VALIDATION_ERROR,
+          `Unable to resolve salary component dependencies. Blocked by: ${stuck.join('; ')}. Check the formulas under Calculation.`, 400);
       }
     }
 
@@ -893,8 +915,15 @@ class PayrollService {
     const values = { CTC: ctc, MONTHLY_CTC: ctc, ANNUAL_CTC: ctc * 12 };
     const pending = new Map(includedRows.map((r) => [r.name, r]));
     const computed = [];
+    // Same GROSS rule as the calculate path: publish the total-earnings value
+    // only after every EARNING resolves, so "Gross*..." deductions are correct.
+    const publishGross = () => {
+      if ([...pending.values()].some((c) => c.type === 'EARNING')) return;
+      values.GROSS = round(computed.filter((c) => c.type === 'EARNING').reduce((sum, c) => sum + c.monthly, 0));
+    };
     for (;;) {
       let progressed = false;
+      publishGross();
       for (const sc of [...pending.values()]) {
         const key = PayrollFormulaEngine.identifierFor(sc.name);
         let amount;
@@ -920,7 +949,20 @@ class PayrollService {
       }
       if (pending.size === 0) break;
       if (!progressed) {
-        throw new AppError(AppErrorCodes.VALIDATION_ERROR, 'Unable to resolve salary component dependencies. Check the formulas under Calculation.', 400);
+        // Self-diagnosing: name each stuck component and the exact
+        // identifiers it is still waiting on (e.g. "GROSS", "BASIC"), so HR
+        // can fix the offending formula without digging into the engine.
+        const stuck = [...pending.values()].map((sc) => {
+          const isFormula = sc.calculationType === 'FORMULA' || Boolean(sc.formula);
+          const missing = isFormula
+            ? PayrollFormulaEngine.dependencies(sc.formula).filter((dep) => !(dep in values))
+            : [];
+          return missing.length
+            ? `"${sc.name}" needs ${missing.join(' & ')} (formula: ${sc.formula})`
+            : `"${sc.name}"`;
+        });
+        throw new AppError(AppErrorCodes.VALIDATION_ERROR,
+          `Unable to resolve salary component dependencies. Blocked by: ${stuck.join('; ')}. Check the formulas under Calculation.`, 400);
       }
     }
     const grossMonthly = round(computed.filter((c) => c.type === 'EARNING').reduce((s, c) => s + c.monthly, 0));
@@ -2822,10 +2864,22 @@ class PayrollService {
     const components = [];
     const round = (value) => Math.round((Number(value) || 0) * 100) / 100;
 
+    // GROSS = total earnings, settled only once every EARNING component has
+    // resolved, so a DEDUCTION written "Gross*0.75%" (ESIC etc.) never reads
+    // a half-finished total.
+    const refreshGross = () => {
+      const earningsRemaining = [...pending.values()].filter((c) => c.type === 'EARNING').length;
+      if (earningsRemaining === 0) {
+        const gross = components.filter((c) => c.type === 'EARNING').reduce((sum, c) => sum + Number(c.amount), 0);
+        values.GROSS = round(gross);
+      }
+    };
+    refreshGross();
     // Resolve components in dependency order. A prior validation guarantees
     // that this cannot loop forever and gives HR a useful error before save.
     while (pending.size) {
       let progressed = false;
+      refreshGross();
       for (const [key, sc] of pending) {
         const type = sc.calculationType || 'FIXED';
         const dependencies = type === 'FORMULA' ? PayrollFormulaEngine.dependencies(sc.formula) : [];
@@ -2867,6 +2921,10 @@ class PayrollService {
       const code = String(component.payheadCode || '').trim().toUpperCase();
       if (code) references.add(code);
     }
+    // GROSS is a built-in keyword (total of the EARNING components), not a
+    // component reference — allow formulas like "Gross*0.75%". It maps to no
+    // component, so it adds no cycle edges.
+    references.add('GROSS');
     let balanceEarnings = 0;
     for (const component of components) {
       const key = PayrollFormulaEngine.identifierFor(component.name);
