@@ -738,14 +738,26 @@ class PayrollService {
       if (!progressed) {
         // Self-diagnosing: name each stuck component and the exact
         // identifiers it is still waiting on (e.g. "GROSS", "BASIC"), so HR
-        // can fix the offending formula without digging into the engine.
+        // can fix the offending formula without digging into the engine. A
+        // reference that matches no ACTIVE payhead (code or name) is called
+        // out as such — the most common real cause of a dead end.
+        const knownRef = new Set();
+        payheads.forEach((p) => {
+          const c = String(p.code || '').toUpperCase();
+          if (c) knownRef.add(c);
+          knownRef.add(PayrollFormulaEngine.identifierFor(p.name));
+        });
+        const describeRef = (dep) => {
+          if (dep === 'GROSS') return 'GROSS (settles only after every EARNING component resolves)';
+          return knownRef.has(dep) ? dep : `${dep} — not in your active Salary Components list`;
+        };
         const stuck = [...pending.values()].map((sc) => {
           const isFormula = sc.calculationType === 'FORMULA' || Boolean(sc.formula);
           const missing = isFormula
             ? PayrollFormulaEngine.dependencies(sc.formula).filter((dep) => !(dep in values))
             : [];
           return missing.length
-            ? `"${sc.name}" needs ${missing.join(' & ')} (formula: ${sc.formula})`
+            ? `"${sc.name}" needs ${missing.map(describeRef).join(' & ')} (formula: ${sc.formula})`
             : `"${sc.name}"`;
         });
         throw new AppError(AppErrorCodes.VALIDATION_ERROR,
@@ -951,14 +963,26 @@ class PayrollService {
       if (!progressed) {
         // Self-diagnosing: name each stuck component and the exact
         // identifiers it is still waiting on (e.g. "GROSS", "BASIC"), so HR
-        // can fix the offending formula without digging into the engine.
+        // can fix the offending formula without digging into the engine. A
+        // reference that matches no ACTIVE payhead (code or name) is called
+        // out as such — the most common real cause of a dead end.
+        const knownRef = new Set();
+        payheads.forEach((p) => {
+          const c = String(p.code || '').toUpperCase();
+          if (c) knownRef.add(c);
+          knownRef.add(PayrollFormulaEngine.identifierFor(p.name));
+        });
+        const describeRef = (dep) => {
+          if (dep === 'GROSS') return 'GROSS (settles only after every EARNING component resolves)';
+          return knownRef.has(dep) ? dep : `${dep} — not in your active Salary Components list`;
+        };
         const stuck = [...pending.values()].map((sc) => {
           const isFormula = sc.calculationType === 'FORMULA' || Boolean(sc.formula);
           const missing = isFormula
             ? PayrollFormulaEngine.dependencies(sc.formula).filter((dep) => !(dep in values))
             : [];
           return missing.length
-            ? `"${sc.name}" needs ${missing.join(' & ')} (formula: ${sc.formula})`
+            ? `"${sc.name}" needs ${missing.map(describeRef).join(' & ')} (formula: ${sc.formula})`
             : `"${sc.name}"`;
         });
         throw new AppError(AppErrorCodes.VALIDATION_ERROR,
