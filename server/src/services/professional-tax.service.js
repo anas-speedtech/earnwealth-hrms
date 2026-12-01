@@ -129,14 +129,22 @@ function matchSlab(slabs, salary) {
   return lowest || null;
 }
 
-/** Resolve the statutory category: explicit ptCategory wins, else gender. */
+/**
+ * Resolve the statutory category: GENDER only. The separate ptCategory
+ * override was removed (simplify-PT task): Maharashtra PT slabs depend only
+ * on gender + pay month, and gender is entered once in Personal
+ * Information. A legacy ptCategory value is still honoured as a last-resort
+ * fallback (pre-simplification rows) so existing data doesn't lose its PT;
+ * the migration backfills gender from ptCategory first, so this branch
+ * fires only for stale data.
+ */
 function resolveCategory(profile) {
-  const explicit = String(profile?.ptCategory || '').trim().toUpperCase();
-  if (explicit === CAT.MALE || explicit === CAT.FEMALE) return explicit;
   const gender = String(profile?.gender || '').trim().toUpperCase();
   if (gender === CAT.MALE || gender === CAT.FEMALE) return gender;
+  const legacy = String(profile?.ptCategory || '').trim().toUpperCase();
+  if (legacy === CAT.MALE || legacy === CAT.FEMALE) return legacy;
   // Category is explicitly maintained — never inferred from name/age. If
-  // HR hasn't set a category or gender, there is no lawful slab to apply.
+  // HR hasn't set a gender, there is no lawful slab to apply.
   return null;
 }
 
