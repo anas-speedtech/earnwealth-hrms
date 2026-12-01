@@ -110,6 +110,7 @@ function readSalaryRulesRow(row) {
   try { configuration = row.configurationJson ? JSON.parse(row.configurationJson) : {}; } catch { configuration = {}; }
   const pf = configuration.pf || {};
   const esic = configuration.esic || {};
+  const pt = configuration.pt || {};
   return {
     basicPct: Number(row.basicPct) || 0,
     hraPctOfBasic: Number(row.hraPctOfBasic) || 0,
@@ -122,12 +123,18 @@ function readSalaryRulesRow(row) {
     professionTax: Number(row.professionTax) || 0,
     workingDaysMonth: Number(row.workingDaysMonth) || 31,
     notes: row.notes || d.notes,
+    // Simplify-PT: the company-level default work state used for PT when an
+    // employee has no per-employee override. Editable under
+    // Configuration → Calculation (Configuration JSON blob), default MH
+    // (Maharashtra — the company's registered state).
+    ptDefaultState: String(pt.defaultStateCode || 'MH').toUpperCase() || 'MH',
     // Parsed sub-config (defaults filled in) — the PF split + ESIC periods
     // are reference/derived; the engine reads ceilings from the top-level
     // fields above.
     configuration: {
       pf: { epsPct: 8.33, epfPct: 3.67, edliPct: 0.5, adminPct: 0.5, adminInsideCtc: false, ...pf },
       esic: { periods: [{ from: 4, to: 9 }, { from: 10, to: 3 }], carryOverPeriodEnd: true, ...esic },
+      pt: { defaultStateCode: pt.defaultStateCode || 'MH' },
     },
   };
 }
@@ -1592,6 +1599,12 @@ class PayrollService {
       throw new AppError(PayrollErrorCodes.PAYROLL_APPROVAL_FAILED, 'Only pending payroll can be approved.', 400);
     }
 
+    // Simplify-PT block: PT that could not be priced (gender / work state
+    // missing at calculation) must not be approved — the 0 would understate a
+    // statutory deduction. Reads the FROZEN snapshot, never recomputes, so
+    // already-approved legacy records are unaffected.
+    this.assertPTResolved(payroll);
+
     const updated = await prismaClient.payrollRecord.update({
       where: { id: parseInt(payrollId, 10) },
       data: {
@@ -1647,6 +1660,32 @@ class PayrollService {
     logger.info(`Payroll ${payrollId} rejected by ${reqUser.email}`);
 
     return this.formatPayrollRecord(updated);
+  }
+
+  /**
+   * Simplify-PT block: a payroll record whose FROZEN snapshot shows PT was
+   * skipped because the employee's gender (or work state) was missing cannot
+   * be approved or produce a payslip — the 0 PT would understate the
+   * statutory deduction. The snapshot is the source of truth (not a
+   * re-computation), so already-finalized legacy records are unaffected.
+   * @returns the skip reason when blocked info must be surfaced, else null.
+   */
+  static ptBlockReason(payroll) {
+    if (!payroll?.statutorySnapshotJson) return null;
+    let snap;
+    try { snap = JSON.parse(payroll.statutorySnapshotJson); } catch { return null; }
+    const pt = snap?.professionalTax;
+    if (pt && pt.skipped && ['NO_CATEGORY', 'NO_STATE'].includes(pt.skipReason)) return pt.skipReason;
+    return null;
+  }
+
+  static assertPTResolved(payroll) {
+    const reason = this.ptBlockReason(payroll);
+    if (!reason) return;
+    const message = reason === 'NO_CATEGORY'
+      ? 'Gender missing — PT cannot be calculated. Set the employee\'s Gender in Personal Information and recalculate before approval.'
+      : 'Work state missing — PT cannot be calculated. Set the work state (or the company default) and recalculate before approval.';
+    throw new AppError(PayrollErrorCodes.PT_NOT_CALCULATED, message, 409);
   }
 
   // ---- Record-level lock / unlock / paid (checklist: make calculations immutable) ----
@@ -1908,6 +1947,9 @@ class PayrollService {
       throw new AppError(PayrollErrorCodes.PAYROLL_NOT_APPROVED, 'Only approved payroll can have a payslip generated.', 400);
     }
 
+    // Simplify-PT block: no payslip when PT could not be priced.
+    this.assertPTResolved(payroll);
+
     const existingPayslip = await prismaClient.payslip.findUnique({
       where: { payrollRecordId: parseInt(payrollId, 10) },
     });
@@ -2043,6 +2085,11 @@ class PayrollService {
         400
       );
     }
+
+    // Simplify-PT block: a payslip must never ship with an un-priced PT
+    // (gender missing at calculation) — the frozen snapshot is the source
+    // of truth, so legacy records that predate this gate are unaffected.
+    this.assertPTResolved(payroll);
 
     // The current month's payroll is still in progress: employees cannot
     // download it yet (the completed months — last 6 at least — remain
@@ -2766,13 +2813,14 @@ class PayrollService {
     // guessed. A missing category (male/female) yields 0 and a skip flag,
     // not a silent default.
     const legacyPtRule = settingFor('PT', payrollProfile?.stateCode);
-    const pt = await this.computeProfessionalTax(prismaClient, payrollProfile, gross, month, year, legacyPtRule);
+    const pt = await this.computeProfessionalTax(prismaClient, payrollProfile, gross, month, year, legacyPtRule, rules);
     push('Professional Tax', 'DEDUCTION', pt.amount);
-    // Visible warning (not a silent 0): PT is skipped when the employee's work
-    // state or statutory category is missing — surface it so HR fixes the
-    // profile instead of wondering why PT is 0.
+    // Visible warning (not a silent 0): PT is skipped when the employee's
+    // gender is missing (or, only when no company default state is set and
+    // no stateless rule exists, the state) — surface it so HR fixes the
+    // Personal Information instead of wondering why PT is 0.
     if (pt.skipped && pt.skipReason !== 'EXEMPT') {
-      warnings.push(`Professional Tax was skipped this run (${pt.skipReason}) and 0 was charged — ${pt.skipReason === 'NO_STATE' ? 'set the work state (stateCode) on the PF/ESI profile' : pt.skipReason === 'NO_CATEGORY' ? 'set the PT category / gender on the PF/ESI profile' : 'check the configured PT slabs'} so PT prices correctly.`);
+      warnings.push(`Professional Tax was skipped this run (${pt.skipReason}) and 0 was charged — ${pt.skipReason === 'NO_STATE' ? 'set the work state (company default applies unless overridden)' : pt.skipReason === 'NO_CATEGORY' ? 'set the employee\'s Gender in Personal Information' : 'check the configured PT slabs'} so PT prices correctly.`);
     }
     appliedSettings.push({
       type: 'PT',
@@ -2843,8 +2891,10 @@ class PayrollService {
    * employee has no work-state code we honour a stateless PT statutory rule
    * if one exists (the pre-PT-module behaviour), otherwise PT is 0/skipped.
    */
-  static async computeProfessionalTax(prismaClient, payrollProfile, gross, month, year, legacyPtRule = null) {
-    const stateCode = payrollProfile?.stateCode || null;
+  static async computeProfessionalTax(prismaClient, payrollProfile, gross, month, year, legacyPtRule = null, rules = {}) {
+    // Simplify-PT: the company-level default work state (MH) applies to every
+    // employee; a per-employee stateCode (Official tab override) wins when set.
+    const stateCode = payrollProfile?.stateCode || String(rules.ptDefaultState || 'MH').toUpperCase() || null;
     const isFebruary = Number(month) === 2;
     const payDateISO = new Date(Date.UTC(year, month - 1, 1)).toISOString();
 

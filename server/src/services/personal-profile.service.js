@@ -13,7 +13,20 @@ const { getPrisma } = require('./auth.service');
  */
 class PersonalProfileService {
   static ensureTable(prismaClient) {
-    return prismaClient.$queryRaw`
+    // Self-heal the column on live tables created before gender existed.
+    const missing = prismaClient.$queryRawUnsafe(
+      `SELECT COUNT(*) AS c FROM information_schema.COLUMNS
+       WHERE LOWER(TABLE_NAME) = LOWER('employee_personal_profiles') AND LOWER(COLUMN_NAME) = LOWER('gender')`
+    );
+    return Promise.resolve(missing).then(async (rows) => {
+      if (!rows || !Number(rows[0] && rows[0].c)) {
+        await prismaClient.$queryRawUnsafe(
+          'ALTER TABLE employee_personal_profiles ADD COLUMN gender VARCHAR(10) NULL'
+        );
+        logger.warn('personal-profile self-heal: added missing gender column');
+      }
+    }).catch(() => { /* table may not exist yet — CREATE below handles it */
+    }).then(() => prismaClient.$queryRaw`
       CREATE TABLE IF NOT EXISTS employee_personal_profiles (
         id              INT(11)      NOT NULL AUTO_INCREMENT,
         employeeCode   VARCHAR(50)   NOT NULL,
@@ -22,12 +35,13 @@ class PersonalProfileService {
         emergencyContact VARCHAR(100) DEFAULT NULL,
         personalEmail  VARCHAR(255)  DEFAULT NULL,
         anniversaryDate DATE         DEFAULT NULL,
+        gender         VARCHAR(10)   DEFAULT NULL,
         createdAt      DATETIME(3)   NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
         updatedAt      DATETIME(3)   NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
         PRIMARY KEY (id),
         UNIQUE KEY employee_personal_profiles_code_key (employeeCode)
       ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
-    `;
+    `);
   }
 
   /** The employee code the calling user is linked to (employees, else employee_profiles). */
@@ -50,6 +64,7 @@ class PersonalProfileService {
       emergencyContact: '',
       personalEmail: '',
       anniversaryDate: '',
+      gender: '',
     };
   }
 
@@ -61,7 +76,7 @@ class PersonalProfileService {
     if (!code) return null; // system accounts with no employee record
 
     const rows = await prismaClient.$queryRawUnsafe(
-      `SELECT address, dateOfBirth, emergencyContact, personalEmail, anniversaryDate
+      `SELECT address, dateOfBirth, emergencyContact, personalEmail, anniversaryDate, gender
        FROM employee_personal_profiles WHERE employeeCode = ? LIMIT 1`,
       code
     );
@@ -75,6 +90,7 @@ class PersonalProfileService {
       emergencyContact: r.emergencyContact || '',
       personalEmail: r.personalEmail || '',
       anniversaryDate: day(r.anniversaryDate),
+      gender: r.gender || '',
     };
   }
 
@@ -83,7 +99,7 @@ class PersonalProfileService {
     const prismaClient = getPrisma();
     await this.ensureTable(prismaClient);
     const rows = await prismaClient.$queryRawUnsafe(
-      `SELECT address, dateOfBirth, emergencyContact, personalEmail, anniversaryDate
+      `SELECT address, dateOfBirth, emergencyContact, personalEmail, anniversaryDate, gender
        FROM employee_personal_profiles WHERE employeeCode = ? LIMIT 1`,
       employeeCode
     );
@@ -97,6 +113,7 @@ class PersonalProfileService {
       emergencyContact: r.emergencyContact || '',
       personalEmail: r.personalEmail || '',
       anniversaryDate: day(r.anniversaryDate),
+      gender: r.gender || '',
     };
   }
 
@@ -130,25 +147,59 @@ class PersonalProfileService {
     const emergencyContact = clean(data.emergencyContact);
     const personalEmail = clean(data.personalEmail);
     const anniversaryDate = dayOnly(data.anniversaryDate);
+    // MALE / FEMALE only — gender drives the PT slabs (never inferred).
+    const gender = ['MALE', 'FEMALE'].includes(String(data.gender || '').trim().toUpperCase())
+      ? String(data.gender).trim().toUpperCase() : null;
 
     await prismaClient.$queryRawUnsafe(
       `INSERT INTO employee_personal_profiles
-         (employeeCode, address, dateOfBirth, emergencyContact, personalEmail, anniversaryDate, createdAt, updatedAt)
-       VALUES (?, ?, ?, ?, ?, ?, NOW(3), NOW(3))
+         (employeeCode, address, dateOfBirth, emergencyContact, personalEmail, anniversaryDate, gender, createdAt, updatedAt)
+       VALUES (?, ?, ?, ?, ?, ?, ?, NOW(3), NOW(3))
        ON DUPLICATE KEY UPDATE
          address = VALUES(address),
          dateOfBirth = VALUES(dateOfBirth),
          emergencyContact = VALUES(emergencyContact),
          personalEmail = VALUES(personalEmail),
          anniversaryDate = VALUES(anniversaryDate),
+         gender = VALUES(gender),
          updatedAt = NOW(3)`,
       employeeCode,
       address,
       dateOfBirth,
       emergencyContact,
       personalEmail,
-      anniversaryDate
+      anniversaryDate,
+      gender
     );
+
+    // Sync gender to the PT profile (employee_payroll_profiles.gender) — the
+    // field the PT slab engine resolves the statutory category from. Best
+    // effort: a missing profile row just means this employee has no PT
+    // profile yet; the upsert below creates one only when needed.
+    try {
+      const empRows = await prismaClient.$queryRawUnsafe(
+        'SELECT userId FROM employees WHERE employeeCode = ? LIMIT 1',
+        employeeCode
+      );
+      const userId = empRows && empRows.length ? empRows[0].userId : null;
+      const profRows = userId
+        ? await prismaClient.$queryRawUnsafe(
+          'SELECT id FROM employee_profiles WHERE userId = ? LIMIT 1',
+          Number(userId)
+        )
+        : [];
+      if (profRows && profRows.length) {
+        await prismaClient.$queryRawUnsafe(
+          'UPDATE employee_payroll_profiles SET gender = ? WHERE id = ?',
+          gender,
+          Number(profRows[0].id)
+        );
+        logger.info('PT profile gender synced', { employeeCode, gender });
+      }
+    } catch (err) {
+      // Sync failure must not fail the personal-profile save.
+      logger.warn('PT profile gender sync skipped', { employeeCode, error: err.message });
+    }
 
     logger.info('Personal profile updated by HR', { employeeCode });
     return this.getForEmployeeCode(employeeCode);

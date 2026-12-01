@@ -96,6 +96,9 @@ const personalProfileSchema = z.object({
   emergencyContact: z.string().max(100).optional().nullable(),
   personalEmail: z.union([z.literal(''), z.string().email().max(255)]).optional().nullable(),
   anniversaryDate: optionalDay,
+  // Simplify-PT: gender entered once in Personal Information now drives the
+  // PT statutory category (male/female slabs). HR-entered, never inferred.
+  gender: z.enum(['MALE', 'FEMALE']).optional().nullable(),
 });
 
 // ---- Payout Details (earnings/deduction structure + bank, change-tracked) ----

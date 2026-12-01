@@ -15,6 +15,10 @@ const PayrollErrorCodes = Object.freeze({
   // Statutory CTC v3: the CTC could not be decomposed into Gross + employer
   // contributions within tolerance (algebraic reconciliation failed).
   CTC_RECONCILE_MISMATCH: 'CTC_RECONCILE_MISMATCH',
+  // Simplify-PT: PT could not be priced (gender / work state / slabs
+  // missing). The record is frozen at approval & payslip generation until HR
+  // fixes the missing input — a silent 0 PT must not ship on a payslip.
+  PT_NOT_CALCULATED: 'PT_NOT_CALCULATED',
 });
 
 module.exports = { PayrollErrorCodes };

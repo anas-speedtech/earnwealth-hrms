@@ -57,6 +57,9 @@ const personalProfileSchema = z.object({
   emergencyContact: z.string().max(100).optional().nullable(),
   personalEmail: z.union([z.literal(''), z.string().email().max(255)]).optional().nullable(),
   anniversaryDate: optionalDay,
+  // Simplify-PT: gender (MALE/FEMALE) entered in Personal Information drives
+  // the PT statutory category. Synced to the PT profile by the service.
+  gender: z.enum(['MALE', 'FEMALE']).optional().nullable(),
 });
 
 router.use(authenticate);
