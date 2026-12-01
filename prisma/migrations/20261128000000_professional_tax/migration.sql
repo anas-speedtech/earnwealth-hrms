@@ -178,7 +178,7 @@ SET @s := IF(@seed = 0,
    VALUES
      (''PT'', ''MH'', 0, 0, ''GROSS'',
       ''MALE'', 0, 7500, 0, 0,
-      ''MH Profession Tax Act 1975, Schedule I (amended eff. 01-04-2023)'', ''MH-2023'', '2023-04-01', TRUE, NULL)',
+      ''MH Profession Tax Act 1975, Schedule I (amended eff. 01-04-2023)'', ''MH-2023'', ''2023-04-01'', TRUE, NULL)',
   'SELECT 1');
 PREPARE p FROM @s; EXECUTE p; DEALLOCATE PREPARE p;
 
@@ -195,7 +195,7 @@ SET @s := IF(@seed = 0,
    VALUES
      (''PT'', ''MH'', 0, 0, ''GROSS'',
       ''MALE'', 7501, 10000, 175, 175,
-      ''MH Profession Tax Act 1975, Schedule I (amended eff. 01-04-2023)'', ''MH-2023'', '2023-04-01', TRUE, NULL)',
+      ''MH Profession Tax Act 1975, Schedule I (amended eff. 01-04-2023)'', ''MH-2023'', ''2023-04-01'', TRUE, NULL)',
   'SELECT 1');
 PREPARE p FROM @s; EXECUTE p; DEALLOCATE PREPARE p;
 
@@ -212,7 +212,7 @@ SET @s := IF(@seed = 0,
    VALUES
      (''PT'', ''MH'', 0, 0, ''GROSS'',
       ''MALE'', 10001, NULL, 200, 300,
-      ''MH Profession Tax Act 1975, Schedule I (amended eff. 01-04-2023)'', ''MH-2023'', '2023-04-01', TRUE, NULL)',
+      ''MH Profession Tax Act 1975, Schedule I (amended eff. 01-04-2023)'', ''MH-2023'', ''2023-04-01'', TRUE, NULL)',
   'SELECT 1');
 PREPARE p FROM @s; EXECUTE p; DEALLOCATE PREPARE p;
 
@@ -229,7 +229,7 @@ SET @s := IF(@seed = 0,
    VALUES
      (''PT'', ''MH'', 0, 0, ''GROSS'',
       ''FEMALE'', 0, 25000, 0, 0,
-      ''MH Profession Tax Act 1975, Schedule I (amended eff. 01-04-2023)'', ''MH-2023'', '2023-04-01', TRUE, NULL)',
+      ''MH Profession Tax Act 1975, Schedule I (amended eff. 01-04-2023)'', ''MH-2023'', ''2023-04-01'', TRUE, NULL)',
   'SELECT 1');
 PREPARE p FROM @s; EXECUTE p; DEALLOCATE PREPARE p;
 
@@ -246,6 +246,6 @@ SET @s := IF(@seed = 0,
    VALUES
      (''PT'', ''MH'', 0, 0, ''GROSS'',
       ''FEMALE'', 25001, NULL, 200, 300,
-      ''MH Profession Tax Act 1975, Schedule I (amended eff. 01-04-2023)'', ''MH-2023'', '2023-04-01', TRUE, NULL)',
+      ''MH Profession Tax Act 1975, Schedule I (amended eff. 01-04-2023)'', ''MH-2023'', ''2023-04-01'', TRUE, NULL)',
   'SELECT 1');
 PREPARE p FROM @s; EXECUTE p; DEALLOCATE PREPARE p;
