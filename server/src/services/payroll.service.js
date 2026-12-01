@@ -6,6 +6,7 @@ const { moduleLogger } = require('../utils/logger');
 const logger = moduleLogger('services.payroll.service');
 const { generatePayslipPDF, getPayslipFilename } = require('../utils/pdfPayslip');
 const { PayrollFormulaEngine } = require('./formula-engine');
+const { solveCtcSplit, esicEligible } = require('./statutory-split');
 const { ProfessionalTaxService } = require('./professional-tax.service');
 const { AttendanceService } = require('./attendance.service');
 const { comparePassword } = require('../utils/password');
@@ -73,86 +74,240 @@ function ensurePayrollSchema() {
 
 const PAGE_SIZE = 20;
 
-// Default standard salary split, matching the organisation's salary register:
-//   Basic = 50% of CTC; HRA = 30% of Basic; PF = 12% of min(Basic, cap 15,000)
-//   ESIC = 4% total (3.25% employer / 0.75% employee); Special = remainder.
+// Default standard salary split (statutory CTC v3), matching the organisation's
+// salary register under the 12 Sep 2026 PF amendment:
+//   Basic = 50% of CTC; HRA = 30% of Basic
+//   PF wage = min(max(Basic, 50% of Gross), pfWageCap 25,000); 12% both sides
+//   ESIC = 4% of Gross (3.25% employer / 0.75% employee) up to the 21,000
+//     wage ceiling, each contribution rounded up to the whole rupee
+//   CTC = Gross + Employer PF + Employer ESIC; Special = balancing figure.
 // Stored in a single-row `salary_rules` table so HR can reconfigure the
 // split from the Payroll page without touching code.
 const DEFAULT_SALARY_RULES = {
   basicPct: 50,
   hraPctOfBasic: 30,
   pfPct: 12,
-  pfCap: 15000,
+  pfCap: 25000,
+  pfWageCap: 25000,
   esicEmployerPct: 3.25,
   esicEmployeePct: 0.75,
   esicWageCeiling: 21000,
   professionTax: 200,
   workingDaysMonth: 31,
   notes:
-    'PF: 12% of 15,000 (i.e. 1,800 fixed) if Basic Salary is 15,000 or more; otherwise 12% of the actual Basic Salary.\n' +
-    'ESIC: 4% of gross wages (0.75% employee & 3.25% employer).\n' +
-    'Employer PF and employer ESIC are reference contributions, not deducted from net pay.',
+    'PF: 12% of the PF wage = min(max(Basic, 50% of Gross), 25,000); employer PF equals employee PF (12/12) and sits inside CTC, never deducted from net pay.\n' +
+    'ESIC: 4% of Gross (0.75% employee & 3.25% employer) up to the 21,000 wage ceiling; each contribution rounded up to the whole rupee; continues to the end of a contribution period (Apr–Sep / Oct–Mar) if Gross crosses the ceiling mid-period.\n' +
+    'Employer PF and employer ESIC are reference contributions shown on the payslip, not deducted from net pay.',
 };
 
 function readSalaryRulesRow(row) {
   const d = DEFAULT_SALARY_RULES;
   if (!row) return { ...d };
+  // Sub-configuration blob: PF split (EPS/EPF/EDLI/admin, reference only)
+  // and ESIC contribution periods. Parse leniently; fall back to defaults so
+  // a partially-populated row still behaves.
+  let configuration = {};
+  try { configuration = row.configurationJson ? JSON.parse(row.configurationJson) : {}; } catch { configuration = {}; }
+  const pf = configuration.pf || {};
+  const esic = configuration.esic || {};
   return {
     basicPct: Number(row.basicPct) || 0,
     hraPctOfBasic: Number(row.hraPctOfBasic) || 0,
     pfPct: Number(row.pfPct) || 0,
     pfCap: Number(row.pfCap) || 0,
+    pfWageCap: Number(row.pfWageCap) || d.pfWageCap,
     esicEmployerPct: Number(row.esicEmployerPct) || 0,
     esicEmployeePct: Number(row.esicEmployeePct) || 0,
-    esicWageCeiling: Number(row.esicWageCeiling) || 0,
+    esicWageCeiling: Number(row.esicWageCeiling) || d.esicWageCeiling,
     professionTax: Number(row.professionTax) || 0,
     workingDaysMonth: Number(row.workingDaysMonth) || 31,
     notes: row.notes || d.notes,
+    // Parsed sub-config (defaults filled in) — the PF split + ESIC periods
+    // are reference/derived; the engine reads ceilings from the top-level
+    // fields above.
+    configuration: {
+      pf: { epsPct: 8.33, epfPct: 3.67, edliPct: 0.5, adminPct: 0.5, adminInsideCtc: false, ...pf },
+      esic: { periods: [{ from: 4, to: 9 }, { from: 10, to: 3 }], carryOverPeriodEnd: true, ...esic },
+    },
   };
 }
 
-// Pure split engine. The client mirrors these formulas in
-// client/src/utils/salary.ts so the HR form preview matches what is saved.
-function standardSalarySplit(ctc, rules) {
+/**
+ * Shared resolution for the Salary-tab "Calculate" and the config-level
+ * preview: the statutory engine owns Basic/HRA/Special/Gross/PF/ESIC; only
+ * CUSTOM earning payheads (DA, CBA, …) keep their configured amounts or
+ * formulas, and non-statutory deduction payheads (TDS, …) keep their
+ * fixed amounts. Custom-earning formulas may reference BASIC, HRA, GROSS,
+ * PF, ESI and sibling custom components; the set is resolved in
+ * dependency order against the engine's values, iterating a few times so
+ * a formula like "GROSS*5%" settles on the true Gross.
+ *
+ * @returns {valid:false, ...} on failure (caller throws 400 with the message)
+ *          or { computed, customEarnings, warnings, esicApplies }
+ */
+function resolveComponentSet({ ctc, rules, structureComponents, esiOverride = 'AUTO', pfOnActualBasic = false }) {
+  const round = (n) => Math.round(n * 100) / 100;
+  const included = structureComponents.filter((c) => c.included);
+  const isBalancing = (code, name) =>
+    ['SPL', 'SA'].includes(String(code || '').toUpperCase()) || /special allowance/i.test(name || '');
+  const customs = included.filter((c) =>
+    c.type === 'EARNING' &&
+    !['BASIC', 'HRA'].includes(String(c.payheadCode || '').toUpperCase()) &&
+    !isBalancing(c.payheadCode, c.name));
+
+  let solved = null;
+  let customResolved = null;
+  let customTotal = 0;
+  for (let pass = 0; pass < 4; pass += 1) {
+    solved = solveCtcSplit({
+      ctc,
+      basicPct: Number(rules.basicPct) || 0,
+      hraPct: Number(rules.hraPctOfBasic) || 0,
+      otherEarnings: customTotal,
+      pfPct: Number(rules.pfPct) || 0,
+      pfWageCap: Number(rules.pfWageCap) || 25000,
+      esicWageCeiling: Number(rules.esicWageCeiling) || 21000,
+      esicEmployeePct: Number(rules.esicEmployeePct) || 0,
+      esicEmployerPct: Number(rules.esicEmployerPct) || 0,
+      esiOverride,
+      pfOnActualBasic,
+    });
+    if (!solved.valid) {
+      return {
+        valid: false,
+        reason: solved.reason,
+        message: solved.reason === 'CTC_RECONCILE'
+          ? `${solved.message} Check the salary split configuration under Configuration → Calculation.`
+          : solved.message,
+      };
+    }
+    // Custom earnings against the engine's values (a formula that needs
+    // GROSS/PF/ESI gets the current pass's solved numbers; the loop below
+    // converges the totals within a couple of passes).
+    const values = {
+      CTC: ctc,
+      MONTHLY_CTC: ctc,
+      ANNUAL_CTC: ctc * 12,
+      GROSS: solved.gross,
+      BASIC: solved.basic,
+      HRA: solved.hra,
+      PF: solved.empPF,
+      ESI: solved.empESI,
+      ESI_ER: solved.emrESI,
+      PF_ER: solved.emrPF,
+    };
+    const pending = new Map(customs.map((c) => [c.name, c]));
+    const resolved = [];
+    for (;;) {
+      let progressed = false;
+      for (const c of [...pending.values()]) {
+        let amount;
+        if (c.calculationType === 'FORMULA' && c.formula) {
+          const missing = PayrollFormulaEngine.dependencies(c.formula).filter((dep) => !(dep in values));
+          if (missing.length) continue;
+          amount = PayrollFormulaEngine.evaluate(c.formula, values);
+        } else {
+          amount = Number(c.amount) || 0;
+        }
+        amount = round(amount);
+        if (amount < 0) {
+          return { valid: false, reason: 'NEGATIVE_COMPONENT', message: `Component "${c.name}" computed a negative amount.` };
+        }
+        values[PayrollFormulaEngine.identifierFor(c.name)] = amount;
+        const cu = String(c.payheadCode || '').toUpperCase();
+        if (cu && !(cu in values)) values[cu] = amount;
+        resolved.push({ code: c.payheadCode, name: c.name, type: c.type, formula: c.formula, monthly: amount, annual: round(amount * 12), displayOnPayslip: c.displayOnPayslip });
+        pending.delete(c.name);
+        progressed = true;
+      }
+      if (pending.size === 0) break;
+      if (!progressed) {
+        return {
+          valid: false,
+          reason: 'DEPENDENCY',
+          message: `Unable to resolve custom salary component dependencies. Blocked by: ${[...pending.values()].map((c) => `"${c.name}"`).join(', ')}. Check the formulas under Calculation.`,
+        };
+      }
+    }
+    const newTotal = round(resolved.reduce((sum, c) => sum + c.monthly, 0));
+    customResolved = resolved;
+    if (Math.abs(newTotal - customTotal) < 0.005) break;
+    customTotal = newTotal;
+  }
+
+  const { basic, hra, gross, special, empPF, emrPF, empESI, emrESI, esicApplies, esiOverrideConflict } = solved;
+  const warnings = [];
+  if (esiOverrideConflict) {
+    warnings.push(`ESIC override conflict: the manual setting disagrees with the derived Gross-based eligibility; ${esicApplies ? 'ESIC is being applied' : 'ESIC is being skipped'}.`);
+  }
+
+  const computed = [];
+  computed.push({ code: 'BASIC', name: 'Basic Salary', type: 'EARNING', formula: null, monthly: basic, annual: round(basic * 12), displayOnPayslip: true });
+  computed.push({ code: 'HRA', name: 'House Rent Allowance', type: 'EARNING', formula: null, monthly: hra, annual: round(hra * 12), displayOnPayslip: true });
+  for (const c of customResolved) computed.push(c);
+  if (special > 0) {
+    const sa = structureComponents.find((c) => c.type === 'EARNING' && isBalancing(c.payheadCode, c.name));
+    computed.push({ code: sa?.payheadCode || 'SPL', name: sa?.name || 'Special Allowance', type: 'EARNING', formula: null, monthly: special, annual: round(special * 12), displayOnPayslip: true });
+  }
+  if (empPF > 0) computed.push({ code: 'PF', name: 'Provident Fund (Employee)', type: 'DEDUCTION', formula: null, monthly: empPF, annual: round(empPF * 12), displayOnPayslip: true });
+  if (empESI > 0) computed.push({ code: 'ESI_EMP', name: 'ESI (Employee)', type: 'DEDUCTION', formula: null, monthly: empESI, annual: round(empESI * 12), displayOnPayslip: true });
+  const ptRow = structureComponents.find((c) => String(c.payheadCode || '').toUpperCase() === 'PT');
+  const tdsRow = structureComponents.find((c) => String(c.payheadCode || '').toUpperCase() === 'TDS');
+  if (ptRow?.included) computed.push({ code: 'PT', name: ptRow.name, type: 'DEDUCTION', formula: null, monthly: round(Number(ptRow.amount) || 0), annual: round((Number(ptRow.amount) || 0) * 12), displayOnPayslip: ptRow.displayOnPayslip });
+  if (tdsRow?.included) computed.push({ code: 'TDS', name: tdsRow.name, type: 'DEDUCTION', formula: null, monthly: round(Number(tdsRow.amount) || 0), annual: round((Number(tdsRow.amount) || 0) * 12), displayOnPayslip: tdsRow.displayOnPayslip });
+  if (emrPF > 0) computed.push({ code: 'PF_ER', name: 'Provident Fund (Employer)', type: 'MEMO', formula: null, monthly: emrPF, annual: round(emrPF * 12), displayOnPayslip: true });
+  if (emrESI > 0) computed.push({ code: 'ESI_ER', name: 'ESI (Employer)', type: 'MEMO', formula: null, monthly: emrESI, annual: round(emrESI * 12), displayOnPayslip: true });
+
+  return { valid: true, computed, warnings, esicApplies, pfWage: solved.pfWage, gross };
+}
+
+// Pure split preview, driven by the statutory split engine
+// (statutory-split.js) so the HR form preview matches exactly what the
+// payroll run computes. The client mirrors this in
+// client/src/utils/salary.ts — keep the two in sync.
+// Employer contributions are INSIDE CTC and reference-only (MEMO rows):
+// shown on the payslip, never deducted from net pay.
+function standardSalarySplit(ctc, rules, extra = {}) {
   const ctcNum = Number(ctc) || 0;
   const round = (n) => Math.round(n * 100) / 100;
-
-  const basic = round(ctcNum * (Number(rules.basicPct) || 0) / 100);
-  const hra = round(basic * (Number(rules.hraPctOfBasic) || 0) / 100);
-  const pfBase = Math.min(basic, Number(rules.pfCap) || 0);
-  const pfEmployee = round(pfBase * (Number(rules.pfPct) || 0) / 100);
-  const pfEmployer = pfEmployee;
-  const esicBase = Math.min(ctcNum, Number(rules.esicWageCeiling) || 0);
-  const esiEmployee = round(esicBase * (Number(rules.esicEmployeePct) || 0) / 100);
-  const esiEmployer = round(esicBase * (Number(rules.esicEmployerPct) || 0) / 100);
+  const solved = solveCtcSplit({
+    ctc: ctcNum,
+    basicPct: Number(rules.basicPct) || 0,
+    hraPct: Number(rules.hraPctOfBasic) || 0,
+    pfPct: Number(rules.pfPct) || 0,
+    pfWageCap: Number(rules.pfWageCap) || 25000,
+    esicWageCeiling: Number(rules.esicWageCeiling) || 21000,
+    esicEmployeePct: Number(rules.esicEmployeePct) || 0,
+    esicEmployerPct: Number(rules.esicEmployerPct) || 0,
+    pfOnActualBasic: Boolean(extra.pfOnActualBasic),
+    esiOverride: extra.esiOverride,
+    // The flat professionTax rule is a preview estimate only; the payroll run
+    // prices PT with the state/category slab engine.
+  });
   const pt = Number(rules.professionTax) || 0;
-
-  const special = Math.max(0, round(ctcNum - basic - hra - pfEmployee - esiEmployee - pt));
-
-  const earnings = [
-    { name: 'Basic Salary', code: 'BASIC', type: 'EARNING', amount: basic },
-    { name: 'House Rent Allowance', code: 'HRA', type: 'EARNING', amount: hra },
-    { name: 'Special Allowance', code: 'SPL', type: 'EARNING', amount: special },
-  ];
-  const deductions = [
-    { name: 'Provident Fund (Employee)', code: 'PF', type: 'DEDUCTION', amount: pfEmployee },
-    { name: 'ESI (Employee)', code: 'ESI_EMP', type: 'DEDUCTION', amount: esiEmployee },
-    { name: 'Profession Tax', code: 'PT', type: 'DEDUCTION', amount: pt },
-  ];
-  // Employer contributions are reference-only: shown on the payslip, not
-  // deducted from net pay (matches the register's Employer PF / ESI columns).
-  const employerContributions = [
-    { name: 'Provident Fund (Employer)', code: 'PF_ER', type: 'MEMO', amount: pfEmployer },
-    { name: 'ESI (Employer)', code: 'ESI_ER', type: 'MEMO', amount: esiEmployer },
-  ];
-
-  const grossEarnings = round(earnings.reduce((s, c) => s + c.amount, 0));
-  const totalDeductions = round(deductions.reduce((s, c) => s + c.amount, 0));
+  const grossEarnings = round(solved.basic + solved.hra + solved.special);
+  const totalDeductions = round(solved.empPF + solved.empESI + pt);
   return {
     ctc: ctcNum,
-    earnings,
-    deductions,
-    employerContributions,
+    gross: solved.gross,
+    pfWage: solved.pfWage,
+    esicApplies: solved.esicApplies,
+    earnings: [
+      { name: 'Basic Salary', code: 'BASIC', type: 'EARNING', amount: solved.basic },
+      { name: 'House Rent Allowance', code: 'HRA', type: 'EARNING', amount: solved.hra },
+      { name: 'Special Allowance', code: 'SPL', type: 'EARNING', amount: solved.special },
+    ],
+    deductions: [
+      { name: 'Provident Fund (Employee)', code: 'PF', type: 'DEDUCTION', amount: solved.empPF },
+      { name: 'ESI (Employee)', code: 'ESI_EMP', type: 'DEDUCTION', amount: solved.empESI },
+      { name: 'Profession Tax', code: 'PT', type: 'DEDUCTION', amount: pt },
+    ],
+    // Employer contributions are reference-only: shown on the payslip, not
+    // deducted from net pay (inside CTC — matches the register's columns).
+    employerContributions: [
+      { name: 'Provident Fund (Employer)', code: 'PF_ER', type: 'MEMO', amount: solved.emrPF },
+      { name: 'ESI (Employer)', code: 'ESI_ER', type: 'MEMO', amount: solved.emrESI },
+    ],
     grossEarnings,
     totalDeductions,
     netPay: round(grossEarnings - totalDeductions),
@@ -418,7 +573,7 @@ class PayrollService {
     const next = readSalaryRulesRow(current);
     const update = {};
     for (const key of [
-      'basicPct', 'hraPctOfBasic', 'pfPct', 'pfCap',
+      'basicPct', 'hraPctOfBasic', 'pfPct', 'pfCap', 'pfWageCap',
       'esicEmployerPct', 'esicEmployeePct', 'esicWageCeiling',
       'professionTax', 'workingDaysMonth', 'notes',
     ]) {
@@ -426,6 +581,16 @@ class PayrollService {
         next[key] = data[key];
         update[key] = key === 'notes' ? (data[key] || null) : data[key];
       }
+    }
+    // The sub-configuration blob (PF split rates + ESIC contribution periods)
+    // is stored as JSON so new sub-rules don't need schema changes. The client
+    // may send it parsed (as `configuration`) or pre-stringified
+    // (`configurationJson`) — normalize either to the stored column.
+    const blobSource = data.configurationJson !== undefined ? data.configurationJson : data.configuration;
+    if (blobSource !== undefined) {
+      const blob = blobSource === '' ? null : blobSource;
+      update.configurationJson = blob == null ? null : (typeof blob === 'string' ? blob : JSON.stringify(blob));
+      try { next.configuration = blob == null ? {} : (typeof blob === 'string' ? JSON.parse(blob) : blob); } catch { next.configuration = blob == null ? {} : {}; }
     }
     // The seeded row id is stable (migration inserts id = 1); resolve it so
     // the update is never a blind upsert.
@@ -554,15 +719,14 @@ class PayrollService {
     const rules = readSalaryRulesRow(await this.getSalaryRulesRow(prismaClient));
 
     // When HR does not supply explicit components, auto-generate the standard
-    // split (Basic / HRA / Special + PF / ESI / PT) from the configured rules
-    // — this is the salary-register behaviour the HR team expects.
+    // split from the configured rules (salary-register behaviour). The
+    // structure stores EARNINGS only — PF/ESI/PT are statutory and are
+    // applied fresh by the engine at every payroll run, so the structure
+    // stays clean and the run stays correct (no double-deduction possible).
     let structureComponents = components || [];
     if (structureComponents.length === 0) {
       const split = standardSalarySplit(monthlyCTC, rules);
-      structureComponents = [
-        ...split.earnings,
-        ...split.deductions,
-      ].map((c, i) => ({
+      structureComponents = split.earnings.map((c, i) => ({
         name: c.name,
         description: c.code ? `Auto-split · ${c.code}` : null,
         type: c.type,
@@ -676,108 +840,60 @@ class PayrollService {
       };
     });
 
-    const included = structureComponents.filter((c) => c.included);
-
-    // Evaluate monthly amounts with dependency order (same resolution as the
-    // payroll calculator), then annual = monthly * 12.
-    const values = {
-      CTC: ctc,
-      MONTHLY_CTC: ctc,
-      ANNUAL_CTC: ctc * 12,
-    };
     const round = (n) => Math.round(n * 100) / 100;
-    const pending = new Map(included.map((c) => [c.name, c]));
-    const computed = [];
-    // GROSS = total earnings (sum of the EARNING components). It is published
-    // only once every EARNING has resolved, so a DEDUCTION written
-    // "Gross*0.75%" (ESIC etc.) never reads a half-finished total. Earnings
-    // never depend on gross, so this cannot cycle.
-    const publishGross = () => {
-      if ([...pending.values()].some((c) => c.type === 'EARNING')) return;
-      values.GROSS = round(computed.filter((c) => c.type === 'EARNING').reduce((sum, c) => sum + c.monthly, 0));
-    };
-    for (;;) {
-      let progressed = false;
-      publishGross();
-      for (const sc of [...pending.values()]) {
-        const key = PayrollFormulaEngine.identifierFor(sc.name);
-        let amount;
-        if (sc.calculationType === 'FORMULA') {
-          const missing = PayrollFormulaEngine.dependencies(sc.formula).filter(
-            (dep) => !(dep in values)
-          );
-          if (missing.length) continue;
-          amount = PayrollFormulaEngine.evaluate(sc.formula, values);
-        } else {
-          amount = Number(sc.amount) || 0;
-        }
-        amount = round(amount);
-        if (amount < 0) {
-          throw new AppError(AppErrorCodes.VALIDATION_ERROR, `Component "${sc.name}" computed a negative amount.`, 400);
-        }
-        values[key] = amount;
-        // Also key the value under the payhead's short code (e.g. BASIC) so a
-        // sibling formula written as "BASIC*30%" resolves the same way as
-        // "BASIC_SALARY*30%". Without this, code-style references dead-end the
-        // resolver with "Unable to resolve salary component dependencies".
-        const codeUpper = String(sc.payheadCode || '').toUpperCase();
-        if (codeUpper && !(codeUpper in values)) values[codeUpper] = amount;
-        computed.push({
-          code: sc.payheadCode,
-          name: sc.name,
-          type: sc.type,
-          formula: sc.formula,
-          monthly: amount,
-          annual: round(amount * 12),
-          displayOnPayslip: sc.displayOnPayslip,
-        });
-        pending.delete(sc.name);
-        progressed = true;
-      }
-      if (pending.size === 0) break;
-      if (!progressed) {
-        // Self-diagnosing: name each stuck component and the exact
-        // identifiers it is still waiting on (e.g. "GROSS", "BASIC"), so HR
-        // can fix the offending formula without digging into the engine. A
-        // reference that matches no ACTIVE payhead (code or name) is called
-        // out as such — the most common real cause of a dead end.
-        const knownRef = new Set();
-        payheads.forEach((p) => {
-          const c = String(p.code || '').toUpperCase();
-          if (c) knownRef.add(c);
-          knownRef.add(PayrollFormulaEngine.identifierFor(p.name));
-        });
-        const describeRef = (dep) => {
-          if (dep === 'GROSS') return 'GROSS (settles only after every EARNING component resolves)';
-          return knownRef.has(dep) ? dep : `${dep} — not in your active Salary Components list`;
-        };
-        const stuck = [...pending.values()].map((sc) => {
-          const isFormula = sc.calculationType === 'FORMULA' || Boolean(sc.formula);
-          const missing = isFormula
-            ? PayrollFormulaEngine.dependencies(sc.formula).filter((dep) => !(dep in values))
-            : [];
-          return missing.length
-            ? `"${sc.name}" needs ${missing.map(describeRef).join(' & ')} (formula: ${sc.formula})`
-            : `"${sc.name}"`;
-        });
-        throw new AppError(AppErrorCodes.VALIDATION_ERROR,
-          `Unable to resolve salary component dependencies. Blocked by: ${stuck.join('; ')}. Check the formulas under Calculation.`, 400);
-      }
+
+    // ---- Statutory single source of truth --------------------------------
+    // Basic / HRA / Special (balancing) / Gross / PF / ESIC are solved by
+    // the statutory split engine from CTC — NOT from per-payhead formulas,
+    // which is what caused the circular GROSS/SA/PF dead end. Only CUSTOM
+    // earning payheads (DA, CBA, …) and non-statutory deduction payheads
+    // (TDS, …) carry configured amounts/formulas.
+    const rules = readSalaryRulesRow(await this.getSalaryRulesRow(prismaClient));
+    const profile = await prismaClient.employeePayrollProfile.findUnique({ where: { employeeId: profileId } });
+    const esiOverride =
+      profile?.esiOverride || (profile?.esiApplicable === true ? 'ON' : profile?.esiApplicable === false ? 'OFF' : 'AUTO');
+
+    const resolved = resolveComponentSet({
+      ctc,
+      rules,
+      structureComponents,
+      esiOverride,
+      pfOnActualBasic: Boolean(profile?.pfOnActualBasic),
+    });
+    if (!resolved.valid) {
+      const code = resolved.reason === 'CTC_RECONCILE'
+        ? PayrollErrorCodes.CTC_RECONCILE_MISMATCH
+        : AppErrorCodes.VALIDATION_ERROR;
+      throw new AppError(code, resolved.message, 400);
+    }
+    const { computed, warnings, esicApplies, gross, pfWage } = resolved;
+
+    // PT: surface a visible warning when the state or category needed to price
+    // Professional Tax is missing, instead of silently charging 0.
+    const ptStateMissing = !profile?.stateCode;
+    const ptCategoryMissing = !profile?.ptCategory && !profile?.gender;
+    if (ptStateMissing || ptCategoryMissing) {
+      warnings.push(`Professional Tax will be 0 this run: ${[ptStateMissing ? 'no work state (stateCode) set' : null, ptCategoryMissing ? 'no PT category/gender set' : null].filter(Boolean).join(' + ')}. Set it on the employee's PF/ESI profile.`);
     }
 
     let persisted = null;
     if (persist) {
-      const structureComponentsForWrite = structureComponents.map((c, i) => ({
+      // Persist EARNINGS only (Basic / HRA / custom earnings / balancing
+      // figure). Statutory deductions (PF / ESIC / PT) are NOT structure
+      // components — they are applied fresh by the statutory engine at every
+      // payroll run, so the structure stays clean and the run stays correct.
+      const persisting = computed.filter((c) => c.type === 'EARNING');
+      const structureComponentsForWrite = persisting.map((c, i) => ({
         name: c.name,
-        description: c.payheadCode,
+        description: c.code,
         type: c.type,
-        calculationType: c.calculationType,
-        amount: c.calculationType === 'FIXED' ? (c.amount || 0) : null,
+        calculationType: 'FIXED',
+        amount: c.monthly,
         percentage: null,
-        formula: c.formula,
-        payheadCode: c.payheadCode,
+        formula: null,
+        payheadCode: c.code,
         sortOrder: i,
-        isActive: c.included,
+        isActive: true,
       }));
       this.validateStructureComponents(structureComponentsForWrite);
       const owner = await prismaClient.employeeProfile.findUnique({ where: { id: profileId } });
@@ -816,6 +932,7 @@ class PayrollService {
                 amount: c.amount,
                 percentage: c.percentage,
                 formula: c.formula,
+                payheadCode: c.payheadCode,
                 sortOrder: c.sortOrder,
                 isActive: c.isActive,
               })),
@@ -831,19 +948,27 @@ class PayrollService {
     const grossAnnual = round(computed.filter((c) => c.type === 'EARNING').reduce((s, c) => s + c.annual, 0));
     const deductionsMonthly = round(computed.filter((c) => c.type === 'DEDUCTION').reduce((s, c) => s + c.monthly, 0));
     const deductionsAnnual = round(computed.filter((c) => c.type === 'DEDUCTION').reduce((s, c) => s + c.annual, 0));
+    const memoMonthly = round(computed.filter((c) => c.type === 'MEMO').reduce((s, c) => s + c.monthly, 0));
 
     return {
       monthlyCTC: ctc,
       annualCTC: round(ctc * 12),
+      gross,
+      grossMonthly,
+      pfWage,
       components: computed,
+      employerContributions: computed.filter((c) => c.type === 'MEMO'),
       totals: {
         grossMonthly,
         grossAnnual,
         deductionsMonthly,
         deductionsAnnual,
+        memoMonthly,
         netMonthly: round(grossMonthly - deductionsMonthly),
         netAnnual: round(grossAnnual - deductionsAnnual),
       },
+      warnings,
+      esicApplies: esicApplies,
       persisted,
     };
   }
@@ -910,91 +1035,47 @@ class PayrollService {
     const code = String(payheadCode || '').trim().toUpperCase();
 
     // The full component set, with the in-progress edit applied to one row.
+    // Shapes match calculateSalaryStructure's structureComponents so the
+    // preview runs through the EXACT same resolver as the Salary tab.
     const rows = payheads.map((p) => {
       const isTarget = p.code.toUpperCase() === code && code !== '';
       const effFormula = isTarget
         ? (formula && String(formula).trim() ? String(formula).trim() : null)
         : (p.formula && String(p.formula).trim() ? String(p.formula).trim() : null);
       return {
-        code: p.code,
+        payheadCode: p.code,
         name: p.name,
         type: p.type,
-        formula: effFormula,
+        displayOnPayslip: p.displayOnPayslip !== false,
         included: isTarget ? Boolean(included) : true,
+        calculationType: effFormula ? 'FORMULA' : 'FIXED',
+        formula: effFormula,
+        amount: 0,
       };
     });
-    const includedRows = rows.filter((r) => r.included);
-    const values = { CTC: ctc, MONTHLY_CTC: ctc, ANNUAL_CTC: ctc * 12 };
-    const pending = new Map(includedRows.map((r) => [r.name, r]));
-    const computed = [];
-    // Same GROSS rule as the calculate path: publish the total-earnings value
-    // only after every EARNING resolves, so "Gross*..." deductions are correct.
-    const publishGross = () => {
-      if ([...pending.values()].some((c) => c.type === 'EARNING')) return;
-      values.GROSS = round(computed.filter((c) => c.type === 'EARNING').reduce((sum, c) => sum + c.monthly, 0));
-    };
-    for (;;) {
-      let progressed = false;
-      publishGross();
-      for (const sc of [...pending.values()]) {
-        const key = PayrollFormulaEngine.identifierFor(sc.name);
-        let amount;
-        if (sc.formula) {
-          const missing = PayrollFormulaEngine.dependencies(sc.formula).filter((dep) => !(dep in values));
-          if (missing.length) continue;
-          amount = PayrollFormulaEngine.evaluate(sc.formula, values);
-        } else {
-          amount = 0; // fixed-amount line with no configured amount
-        }
-        amount = round(amount);
-        if (amount < 0) {
-          throw new AppError(AppErrorCodes.VALIDATION_ERROR, `Component "${sc.name}" computed a negative amount.`, 400);
-        }
-        values[key] = amount;
-        // Same short-code alias as the calculate path: a formula written as
-        // "BASIC*30%" or "BASIC_SALARY*30%" must both resolve in preview too.
-        const codeUpper = String(sc.code || '').toUpperCase();
-        if (codeUpper && !(codeUpper in values)) values[codeUpper] = amount;
-        computed.push({ code: sc.code, name: sc.name, type: sc.type, formula: sc.formula || '', monthly: amount, annual: round(amount * 12) });
-        pending.delete(sc.name);
-        progressed = true;
-      }
-      if (pending.size === 0) break;
-      if (!progressed) {
-        // Self-diagnosing: name each stuck component and the exact
-        // identifiers it is still waiting on (e.g. "GROSS", "BASIC"), so HR
-        // can fix the offending formula without digging into the engine. A
-        // reference that matches no ACTIVE payhead (code or name) is called
-        // out as such — the most common real cause of a dead end.
-        const knownRef = new Set();
-        payheads.forEach((p) => {
-          const c = String(p.code || '').toUpperCase();
-          if (c) knownRef.add(c);
-          knownRef.add(PayrollFormulaEngine.identifierFor(p.name));
-        });
-        const describeRef = (dep) => {
-          if (dep === 'GROSS') return 'GROSS (settles only after every EARNING component resolves)';
-          return knownRef.has(dep) ? dep : `${dep} — not in your active Salary Components list`;
-        };
-        const stuck = [...pending.values()].map((sc) => {
-          const isFormula = sc.calculationType === 'FORMULA' || Boolean(sc.formula);
-          const missing = isFormula
-            ? PayrollFormulaEngine.dependencies(sc.formula).filter((dep) => !(dep in values))
-            : [];
-          return missing.length
-            ? `"${sc.name}" needs ${missing.map(describeRef).join(' & ')} (formula: ${sc.formula})`
-            : `"${sc.name}"`;
-        });
-        throw new AppError(AppErrorCodes.VALIDATION_ERROR,
-          `Unable to resolve salary component dependencies. Blocked by: ${stuck.join('; ')}. Check the formulas under Calculation.`, 400);
-      }
+
+    // Config-level preview: no employee profile, so AUTO ESIC derivation and
+    // the statutory engine's default ceilings — identical to the calculate
+    // path's engine, driven by the live salary_rules row.
+    const rules = readSalaryRulesRow(await this.getSalaryRulesRow(prismaClient));
+    const resolved = resolveComponentSet({
+      ctc,
+      rules,
+      structureComponents: rows,
+      esiOverride: 'AUTO',
+      pfOnActualBasic: false,
+    });
+    if (!resolved.valid) {
+      throw new AppError(AppErrorCodes.VALIDATION_ERROR, resolved.message, 400);
     }
+    const { computed, warnings } = resolved;
     const grossMonthly = round(computed.filter((c) => c.type === 'EARNING').reduce((s, c) => s + c.monthly, 0));
     const deductionsMonthly = round(computed.filter((c) => c.type === 'DEDUCTION').reduce((s, c) => s + c.monthly, 0));
     return {
       monthlyCTC: ctc,
       annualCTC: round(ctc * 12),
       components: computed,
+      warnings,
       totals: {
         grossMonthly,
         grossAnnual: round(grossMonthly * 12),
@@ -1243,8 +1324,17 @@ class PayrollService {
     const attendanceInputs = applyAttendanceProration
       ? await this.getAttendancePayrollInputs(reqUser, String(profileId), month, year, period?.id)
       : null;
+    // STEP 5: PF/ESIC amounts are computed on the EARNED (prorated) amounts,
+    // but ESIC ELIGIBILITY is tested on the full-month Gross (un-prorated),
+    // and the configurable ceilings/rates come from salary_rules.
+    const fullMonthGross = unproratedComponents
+      .filter((c) => c.type === 'EARNING')
+      .reduce((sum, c) => sum + Number(c.amount), 0);
     const baseComponents = attendanceInputs ? this.prorateEarnings(unproratedComponents, attendanceInputs) : unproratedComponents;
-    const statutory = await this.applyStatutoryComponents(prismaClient, payrollProfile, baseComponents, month, year);
+    const statutoryRules = readSalaryRulesRow(await this.getSalaryRulesRow(prismaClient));
+    const statutory = await this.applyStatutoryComponents(
+      prismaClient, payrollProfile, baseComponents, fullMonthGross, month, year, statutoryRules,
+    );
     // Loans / reimbursements / one-time adjustments are keyed by the profile id.
     const adjustments = await this.applyPayrollAdjustments(prismaClient, profileId, statutory.components, month, year);
     const components = adjustments.components;
@@ -1277,6 +1367,11 @@ class PayrollService {
       components: statutory.components
         .filter((c) => c.type !== 'EARNING' || /PF|ESI|PT|GRATUITY/i.test(c.name || ''))
         .map((c) => ({ name: c.name, type: c.type, amount: c.amount })),
+      // Visible warnings frozen with the record: ESIC override conflicts,
+      // contribution-period carry-over notices, PT skip reasons. Re-running
+      // a month later with different settings never rewrites these.
+      warnings: statutory.warnings || [],
+      esic: statutory.esic || null,
       // The full PT trace (slab, basis, Feb adjustment, exemption, skip
       // reason) frozen with the record so a later rule change can never
       // rewrite this month's PT.
@@ -1301,6 +1396,8 @@ class PayrollService {
       taxRegime: payrollProfile.taxRegime,
       pfApplicable: payrollProfile.pfApplicable,
       esiApplicable: payrollProfile.esiApplicable,
+      esiOverride: payrollProfile.esiOverride ?? null,
+      pfOnActualBasic: Boolean(payrollProfile.pfOnActualBasic),
       voluntaryPfRate: payrollProfile.voluntaryPfRate,
       salaryOnHold: payrollProfile.salaryOnHold,
       exitDate: payrollProfile.exitDate,
@@ -1994,17 +2091,24 @@ class PayrollService {
       }));
 
     // Reference-only employer contributions (not deducted from net pay).
-    // Mirror the employee deduction where the codes match.
-    const employerContributions = [];
-    const pfEmp = deductions.find((d) => /PF|PROVIDENT/i.test(d.name));
-    if (pfEmp) {
-      employerContributions.push({ name: 'Provident Fund (Employer)', amount: pfEmp.amount });
-    }
-    const esiEmp = deductions.find((d) => /ESI|ESIC/i.test(d.name));
-    if (esiEmp) {
-      // 0.75% employee vs 3.25% employer -> employer ≈ 4.33x the employee share
-      employerContributions.push({ name: 'ESI (Employer)', amount: Math.round(Number(esiEmp.amount) * (3.25 / 0.75) * 100) / 100 });
-    }
+    // Statutory v3 stores them as MEMO-type payroll components (the engine's
+    // exact numbers, inside CTC) — read those when present. Legacy records
+    // (pre-v3) have no MEMO rows, so fall back to mirroring the employee
+    // deduction.
+    const memoRows = (payroll.components || []).filter((c) => c.type === 'MEMO');
+    const employerContributions = memoRows.length
+      ? memoRows.map((c) => ({ name: c.name, amount: Number(c.amount) }))
+      : (() => {
+        const legacy = [];
+        const pfEmp = deductions.find((d) => /PF|PROVIDENT/i.test(d.name));
+        if (pfEmp) legacy.push({ name: 'Provident Fund (Employer)', amount: pfEmp.amount });
+        const esiEmp = deductions.find((d) => /ESI|ESIC/i.test(d.name));
+        if (esiEmp) {
+          // 0.75% employee vs 3.25% employer -> employer ≈ 4.33x the employee share
+          legacy.push({ name: 'ESI (Employer)', amount: Math.round(Number(esiEmp.amount) * (3.25 / 0.75) * 100) / 100 });
+        }
+        return legacy;
+      })();
 
     // The configured PF/ESIC computation notes to print at the foot of the slip.
     const ruleRow = await prismaClient.payrollRule.findFirst({ select: { notes: true } }).catch(() => null);
@@ -2414,6 +2518,9 @@ class PayrollService {
     for (const key of ['pan', 'uan', 'esicNumber', 'bankName', 'bankAccountMasked', 'bankIfsc', 'taxRegime', 'pfApplicable', 'esiApplicable', 'voluntaryPfRate', 'salaryOnHold', 'holdReason', 'stateCode', 'gender', 'ptApplicable', 'workLocation', 'ptCategory', 'ptExempt', 'ptExemptionCategory', 'ptExemptionDocument', 'ptExemptionApprovedBy', 'ptExemptionStatus']) {
       if (data[key] !== undefined) profileData[key] = data[key] === '' ? null : data[key];
     }
+    // Statutory CTC v3 per-employee switches.
+    if (data.pfOnActualBasic !== undefined) profileData.pfOnActualBasic = Boolean(data.pfOnActualBasic);
+    if (data.esiOverride !== undefined) profileData.esiOverride = data.esiOverride === '' ? null : String(data.esiOverride).toUpperCase();
     // Exiter context: date/number fields validated and normalized explicitly.
     if (data.exitDate !== undefined) {
       profileData.exitDate = data.exitDate ? new Date(data.exitDate) : null;
@@ -2528,40 +2635,127 @@ class PayrollService {
       : component);
   }
 
-  static async applyStatutoryComponents(prismaClient, payrollProfile, components, month, year) {
+  /**
+   * Statutory CTC v3 — the SINGLE source of truth for PF/ESIC at run time.
+   *
+   * Rules (India, effective now):
+   *   - PF applies to ALL employees unless pfApplicable=false. PF wage =
+   *     min(max(Basic+DA, 50% of earned Gross), pfWageCap [25,000]); the
+   *     optional per-employee `pfOnActualBasic` flag switches the base to
+   *     min(Basic, cap). Employee 12% + employer 12% of the PF wage (the
+   *     EPS/EPF/EDLI 8.33/3.67/0.5 split + admin charges are reference
+   *     config, default OUTSIDE CTC). Amounts are computed on the EARNED
+   *     (prorated) amounts; the ceiling is config (salary_rules.pfWageCap),
+   *     not hardcoded.
+   *   - ESIC applies when the FULL-MONTH Gross is at or under the 21,000
+   *     wage ceiling (config), 0.75% employee + 3.25% employer of the earned
+   *     Gross, EACH contribution rounded UP to the whole rupee. The manual
+   *     flag survives only as an OVERRIDE (esiApplicable/esiOverride) and a
+   *     conflict with the derived value is surfaced as a warning. Contribution
+   *     period (Apr–Sep / Oct–Mar): if Gross crossed the ceiling mid-period,
+   *     ESIC continues until the period end (carry-over, checked from prior
+   *     pay runs in the same period).
+   *   - Employer contributions stay INSIDE CTC and are emitted as reference
+   *     MEMO rows (never deducted from net pay), consistent with the split
+   *     engine and the payslip.
+   *
+   * @param components the EARNED (possibly prorated) component set
+   * @param fullMonthGross the un-prorated Gross, used for ESIC eligibility
+   */
+  static async applyStatutoryComponents(prismaClient, payrollProfile, components, fullMonthGross, month, year, rules = {}) {
     const asOf = new Date(Date.UTC(year, month - 1, 1));
     const settings = await prismaClient.payrollStatutorySetting.findMany({
       where: { isActive: true, effectiveFrom: { lte: asOf }, OR: [{ effectiveTo: null }, { effectiveTo: { gte: asOf } }] },
       orderBy: { effectiveFrom: 'desc' },
     });
-    const settingFor = (type) => settings.find((setting) => setting.statutoryType === type && !setting.stateCode) || null;
+    const settingFor = (type, state) => settings.find((setting) => setting.statutoryType === type && (setting.stateCode || null) === (state || null))
+      || settings.find((setting) => setting.statutoryType === type && !setting.stateCode) || null;
     const round = (value) => Math.round(value * 100) / 100;
     const earnings = components.filter((component) => component.type === 'EARNING');
     const basic = Number(earnings.find((component) => /^(basic|basic salary)$/i.test(component.name))?.amount || 0);
+    const da = Number(earnings.find((component) => /^(da|dearness allowance)$/i.test(component.name))?.amount || 0);
     const gross = earnings.reduce((total, component) => total + Number(component.amount), 0);
-    const result = components.filter((component) => component.type !== 'MEMO');
-    const replace = (name, type, amount) => {
-      const index = result.findIndex((component) => component.type === type && component.name === name);
-      const component = { salaryComponentId: null, name, type, amount: round(amount), sortOrder: 900 + result.length };
-      if (index >= 0) result[index] = { ...result[index], amount: component.amount };
-      else result.push(component);
-    };
-    const appliedSettings = [];
+    const fullGross = fullMonthGross == null ? gross : Number(fullMonthGross);
 
-    const pf = settingFor('EPF');
-    if (pf && payrollProfile?.pfApplicable !== false) {
-      const wage = Math.min(basic, pf.wageCeiling == null ? basic : Number(pf.wageCeiling));
-      const employeeRate = Number(payrollProfile?.voluntaryPfRate ?? pf.employeeRate);
-      replace('Provident Fund (Employee)', 'DEDUCTION', wage * employeeRate / 100);
-      replace('Provident Fund (Employer)', 'MEMO', wage * Number(pf.employerRate) / 100);
-      appliedSettings.push({ type: 'EPF', id: pf.id, wage, employeeRate, employerRate: Number(pf.employerRate) });
+    // ---- Configurable ceilings/rates (salary_rules, editable in Configuration) ----
+    const cfg = {
+      pfPct: Number(rules.pfPct ?? 12),
+      pfWageCap: Number(rules.pfWageCap ?? 25000),
+      esicEmployeePct: Number(rules.esicEmployeePct ?? 0.75),
+      esicEmployerPct: Number(rules.esicEmployerPct ?? 3.25),
+      esicWageCeiling: Number(rules.esicWageCeiling ?? 21000),
+    };
+    const pfSetting = settingFor('EPF', payrollProfile?.stateCode);
+    const esiSetting = settingFor('ESI', payrollProfile?.stateCode);
+    if (esiSetting?.wageCeiling != null) cfg.esicWageCeiling = Number(esiSetting.wageCeiling);
+    const esiEmpRate = esiSetting ? Number(esiSetting.employeeRate) : cfg.esicEmployeePct;
+    const esiEmrRate = esiSetting ? Number(esiSetting.employerRate) : cfg.esicEmployerPct;
+
+    const warnings = [];
+
+    // ---- PF (all employees unless pfApplicable=false) ----
+    let pfWage = 0;
+    let empPF = 0;
+    let emrPF = 0;
+    if (payrollProfile?.pfApplicable !== false) {
+      pfWage = payrollProfile?.pfOnActualBasic
+        ? Math.min(basic, cfg.pfWageCap)
+        : Math.min(Math.max(basic + da, gross / 2), cfg.pfWageCap);
+      const employeeRate = Number(payrollProfile?.voluntaryPfRate ?? (pfSetting ? Number(pfSetting.employeeRate) : cfg.pfPct));
+      const employerRate = Number(pfSetting ? pfSetting.employerRate : cfg.pfPct);
+      pfWage = round(pfWage);
+      empPF = round((pfWage * employeeRate) / 100);
+      emrPF = round((pfWage * employerRate) / 100);
     }
-    const esi = settingFor('ESI');
-    if (esi && payrollProfile?.esiApplicable === true && (esi.wageCeiling == null || gross <= Number(esi.wageCeiling))) {
-      replace('ESI (Employee)', 'DEDUCTION', gross * Number(esi.employeeRate) / 100);
-      replace('ESI (Employer)', 'MEMO', gross * Number(esi.employerRate) / 100);
-      appliedSettings.push({ type: 'ESI', id: esi.id, wage: gross, employeeRate: Number(esi.employeeRate), employerRate: Number(esi.employerRate) });
+
+    // ---- ESIC: derived from the full-month Gross; manual flag = override ----
+    const carryOver = fullGross > cfg.esicWageCeiling
+      ? await this.esicEnrolledEarlierInPeriod(prismaClient, payrollProfile, month, year)
+      : false;
+    const esiOverride =
+      payrollProfile?.esiOverride ||
+      (payrollProfile?.esiApplicable === true ? 'ON' : payrollProfile?.esiApplicable === false ? 'OFF' : 'AUTO');
+    const elig = esicEligible({
+      month,
+      fullMonthGross: fullGross,
+      ceiling: cfg.esicWageCeiling,
+      override: esiOverride,
+      enrolledThisPeriod: carryOver,
+    });
+    if (elig.conflict) {
+      warnings.push(`ESIC override conflict: manual setting says ${esiOverride} but the derived Gross-based eligibility is ${elig.esicApplies ? 'applies' : 'not applied'} (Gross ₹${fullGross.toLocaleString('en-IN')} vs ceiling ₹${cfg.esicWageCeiling.toLocaleString('en-IN')}). The manual override won.`);
     }
+    if (carryOver && elig.esicApplies && fullGross > cfg.esicWageCeiling) {
+      warnings.push('ESIC is being continued past the 21,000 ceiling under the contribution-period rule (Gross crossed the ceiling mid-period); it stops at the period end.');
+    }
+    // Amounts on the EARNED (prorated) Gross; each contribution rounds UP.
+    const empESI = elig.esicApplies ? Math.ceil((gross * esiEmpRate) / 100 - 1e-9) : 0;
+    const emrESI = elig.esicApplies ? Math.ceil((gross * esiEmrRate) / 100 - 1e-9) : 0;
+
+    // ---- Rebuild the statutory component set (single source of truth) ----
+    // Drop any stale structural/statutory PF-ESI rows (old structures or
+    // frozen duplicates) so an employee is never PF/ESIC-charged twice.
+    const STATUTORY_PF_ESI = /^(Provident Fund|PF|ESI|ESIC)/i;
+    const result = components.filter((component) =>
+      component.type !== 'MEMO' && !(STATUTORY_PF_ESI.test(component.name || '') && component.type === 'DEDUCTION'));
+    const push = (name, type, amount) => {
+      result.push({ salaryComponentId: null, name, type, amount: round(amount), sortOrder: 900 + result.length });
+    };
+    // Emit rows only when the contribution actually applies — a not-applicable
+    // PF/ESIC must not leave zero MEMO/DEDUCTION rows in the record (the
+    // snapshot and the payslip stay clean).
+    if (payrollProfile?.pfApplicable !== false && empPF > 0) {
+      push('Provident Fund (Employee)', 'DEDUCTION', empPF);
+      if (emrPF > 0) push('Provident Fund (Employer)', 'MEMO', emrPF);
+    }
+    if (elig.esicApplies && empESI > 0) {
+      push('ESI (Employee)', 'DEDUCTION', empESI);
+      if (emrESI > 0) push('ESI (Employer)', 'MEMO', emrESI);
+    }
+    const appliedSettings = [
+      { type: 'EPF', id: pfSetting?.id || null, wage: pfWage, cap: cfg.pfWageCap, employeeRate: empPF ? (pfWage ? (empPF / pfWage) * 100 : 0) : 0, employerRate: emrPF ? (pfWage ? (emrPF / pfWage) * 100 : 0) : 0, base: payrollProfile?.pfOnActualBasic ? 'ACTUAL_BASIC' : 'STATUTORY', applicable: empPF > 0 },
+      { type: 'ESI', id: esiSetting?.id || null, wage: gross, ceiling: cfg.esicWageCeiling, employeeRate: esiEmpRate, employerRate: esiEmrRate, applicable: elig.esicApplies, derivedFrom: 'FULL_MONTH_GROSS', override: esiOverride, reason: elig.reason },
+    ];
     // ---- Professional Tax (slab engine, state- and category-specific) ----
     // Replaces the old flat professionTax ceiling rule. The slab engine is
     // state-agnostic: it reads PT slabs from payroll_statutory_settings for
@@ -2571,9 +2765,15 @@ class PayrollService {
     // (if one is configured) rather than assuming a state — PT is never
     // guessed. A missing category (male/female) yields 0 and a skip flag,
     // not a silent default.
-    const legacyPtRule = settingFor('PT');
+    const legacyPtRule = settingFor('PT', payrollProfile?.stateCode);
     const pt = await this.computeProfessionalTax(prismaClient, payrollProfile, gross, month, year, legacyPtRule);
-    replace('Professional Tax', 'DEDUCTION', pt.amount);
+    push('Professional Tax', 'DEDUCTION', pt.amount);
+    // Visible warning (not a silent 0): PT is skipped when the employee's work
+    // state or statutory category is missing — surface it so HR fixes the
+    // profile instead of wondering why PT is 0.
+    if (pt.skipped && pt.skipReason !== 'EXEMPT') {
+      warnings.push(`Professional Tax was skipped this run (${pt.skipReason}) and 0 was charged — ${pt.skipReason === 'NO_STATE' ? 'set the work state (stateCode) on the PF/ESI profile' : pt.skipReason === 'NO_CATEGORY' ? 'set the PT category / gender on the PF/ESI profile' : 'check the configured PT slabs'} so PT prices correctly.`);
+    }
     appliedSettings.push({
       type: 'PT',
       id: pt.settingId,
@@ -2597,10 +2797,44 @@ class PayrollService {
     return {
       components: result,
       appliedSettings,
+      // Visible, not silent: ESIC override conflicts, contribution-period
+      // carry-over notices and PT skip reasons. Frozen with the record via
+      // the statutory snapshot so a later rule change can't erase them.
+      warnings,
+      esic: { applies: elig.esicApplies, derived: fullGross <= cfg.esicWageCeiling || carryOver, override: esiOverride, reason: elig.reason, carryOver },
       // The computed PT result is returned so the caller (createPayroll) can
       // persist a per-record PT transaction (the trace/audit requirement).
       pt: { stateCode: pt.stateCode, category: pt.category, result: pt },
     };
+  }
+
+  /**
+   * ESIC contribution-period carry-over: the ESIC contribution period is
+   * Apr–Sep / Oct–Mar. If this run's earned Gross is above the ceiling but a
+   * PREVIOUS pay run in the same period deducted employee ESIC, the employee
+   * was enrolled when they crossed the ceiling mid-period — ESIC continues
+   * until the period end (statutory requirement), so it still applies here.
+   * Reads the frozen payroll components, never a live re-computation.
+   */
+  static async esicEnrolledEarlierInPeriod(prismaClient, payrollProfile, month, year) {
+    if (!payrollProfile?.employeeId) return false;
+    // Absolute months make the Apr–Sep / Oct–Mar period bounds trivial: the
+    // current run is at cur = year*12 + month; the period started at
+    // start = Apr of this FY (month >= 4) or Oct of the prior FY.
+    const cur = Number(year) * 12 + Number(month);
+    const start = Number(month) >= 4 ? Number(year) * 12 + 4 : (Number(year) - 1) * 12 + 10;
+    const prev = await prismaClient.$queryRawUnsafe(
+      `SELECT pc.id FROM payroll_records pr
+       JOIN payroll_components pc ON pc.payrollRecordId = pr.id
+       WHERE pr.employeeId = ?
+         AND pr.status IN ('PENDING_APPROVAL','APPROVED','LOCKED','PAID')
+         AND (pr.year * 12 + pr.month) >= ?
+         AND (pr.year * 12 + pr.month) < ?
+         AND pc.name = 'ESI (Employee)' AND pc.amount > 0
+       LIMIT 1`,
+      Number(payrollProfile.employeeId), start, cur
+    );
+    return Boolean(prev && prev.length);
   }
 
   /**

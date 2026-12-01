@@ -12,6 +12,9 @@ const PayrollErrorCodes = Object.freeze({
   INVALID_PERIOD: 'INVALID_PERIOD',
   PAYROLL_APPROVAL_FAILED: 'PAYROLL_APPROVAL_FAILED',
   PAYROLL_REJECTION_FAILED: 'PAYROLL_REJECTION_FAILED',
+  // Statutory CTC v3: the CTC could not be decomposed into Gross + employer
+  // contributions within tolerance (algebraic reconciliation failed).
+  CTC_RECONCILE_MISMATCH: 'CTC_RECONCILE_MISMATCH',
 });
 
 module.exports = { PayrollErrorCodes };

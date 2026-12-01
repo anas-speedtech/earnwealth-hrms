@@ -635,11 +635,20 @@ model PayrollRule {
   hraPctOfBasic      Decimal  @default(30) @db.Decimal(5, 2)
   pfPct              Decimal  @default(12) @db.Decimal(5, 2)
   pfCap              Decimal  @default(15000) @db.Decimal(14, 2)
+  // Statutory CTC v3 (migration 20261203000000): PF contribution-wage ceiling.
+  // PF wage = min(max(Basic+DA, 50% of Gross), pfWageCap) — capped at 25,000
+  // from the 12 Sep 2026 amendment; kept as config so HR can re-tune.
+  pfWageCap          Decimal  @default(25000) @db.Decimal(14, 2)
   esicEmployerPct   Decimal  @default(3.25) @db.Decimal(5, 2)
   esicEmployeePct   Decimal  @default(0.75) @db.Decimal(5, 2)
   esicWageCeiling   Decimal  @default(21000) @db.Decimal(14, 2)
   professionTax      Decimal  @default(0) @db.Decimal(14, 2)
   workingDaysMonth   Int      @default(30)
+  // Statutory CTC v3: sub-configuration blob — PF split {epsPct:8.33,
+  // epfPct:3.67, edliPct:0.5, adminPct:0.5, adminInsideCtc:false}, ESIC
+  // contribution periods [{from:4,to:9},{from:10,to:3}] + carry-over rule.
+  // JSON keeps the single-row schema stable as sub-rules evolve.
+  configurationJson  String?  @db.Text
   effectiveFrom      DateTime @default(now()) @db.Date
   effectiveTo        DateTime? @db.Date
   isActive           Boolean  @default(true)
@@ -831,7 +840,16 @@ model EmployeePayrollProfile {
   taxRegime          String   @default("NEW") @db.VarChar(20)
   pfApplicable       Boolean  @default(true)
   esiApplicable      Boolean  @default(false)
+  // Statutory CTC v3 (migration 20261203000000): optional per-employee "PF
+  // on actual Basic" switch. Default off = the statutory PF wage formula
+  // min(max(Basic+DA, 50% of Gross), cap); on = PF wage is Basic alone.
+  pfOnActualBasic    Boolean  @default(false)
   voluntaryPfRate    Decimal? @db.Decimal(7, 4)
+  // Manual ESIC override: AUTO (default) derives eligibility from Gross;
+  // ON/OFF force it, and the engine flags a conflict when it disagrees with
+  // the derived value (visible warning, not silent). esiApplicable is kept
+  // as the legacy manual field and treated as the override source.
+  esiOverride        String?  @db.VarChar(10)
   salaryOnHold       Boolean  @default(false)
   holdReason         String?  @db.VarChar(500)
   // Exiter context for proration and eligibility: an exit date in the pay

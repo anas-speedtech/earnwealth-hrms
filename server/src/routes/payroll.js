@@ -108,12 +108,19 @@ const salaryRulesSchema = z.object({
   hraPctOfBasic: z.number().min(0).max(100).optional(),
   pfPct: z.number().min(0).max(100).optional(),
   pfCap: z.number().min(0).optional(),
+  // Statutory CTC v3: the PF contribution-wage ceiling (25,000 per the
+  // 12 Sep 2026 amendment) + the sub-config blob (PF split, ESIC periods).
+  pfWageCap: z.number().min(0).optional(),
   esicEmployerPct: z.number().min(0).max(100).optional(),
   esicEmployeePct: z.number().min(0).max(100).optional(),
   esicWageCeiling: z.number().min(0).optional(),
   professionTax: z.number().min(0).optional(),
   workingDaysMonth: z.number().int().min(0).max(31).optional(),
   notes: z.string().max(2000).optional().nullable(),
+  configurationJson: z.union([z.record(z.unknown()), z.string()]).optional().nullable(),
+  // The client mirrors the parsed blob under `configuration` — accept both so
+  // the Configuration UI's save round-trips the sub-config without renaming.
+  configuration: z.record(z.unknown()).optional().nullable(),
 });
 
 const salaryPreviewSchema = z.object({
@@ -162,6 +169,12 @@ const employeePayrollProfileSchema = z.object({
   bankName: z.string().max(120).optional().nullable(), bankAccountMasked: z.string().max(40).optional().nullable(),
   bankIfsc: z.string().max(20).optional().nullable(), taxRegime: z.enum(['OLD', 'NEW']).optional(),
   pfApplicable: z.boolean().optional(), esiApplicable: z.boolean().optional(), voluntaryPfRate: z.number().min(0).max(100).optional().nullable(),
+  // Statutory CTC v3 per-employee switches: PF on actual Basic (default off =
+  // the statutory min(max(Basic+DA, 50% of Gross), cap) base); manual ESIC
+  // override (AUTO = derive from Gross; ON/OFF force it, flagged when it
+  // conflicts with the derived eligibility).
+  pfOnActualBasic: z.boolean().optional(),
+  esiOverride: z.enum(['AUTO', 'ON', 'OFF']).optional().nullable(),
   salaryOnHold: z.boolean().optional(), holdReason: z.string().max(500).optional().nullable(),
   stateCode: z.string().max(10).optional().nullable(), exitDate: z.string().optional().nullable(), noticePeriodDays: z.number().int().min(0).max(365).optional(),
   // Professional Tax context (state- + category-specific slabs / exemption).

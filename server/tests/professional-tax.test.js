@@ -141,8 +141,8 @@ describe('Professional Tax — statutory engine integration (applyStatutoryCompo
     prisma.payrollStatutorySetting.findFirst.mockImplementation(async (arg) => (arg?.where?.statutoryType === 'PT' && arg?.where?.stateCode === null ? null : arg));
 
     const profile = { stateCode: 'MH', ptCategory: 'MALE', pfApplicable: false, esiApplicable: false, gender: 'MALE' };
-    const jan = await PayrollService.applyStatutoryComponents(prisma, profile, [{ name: 'Basic Salary', type: 'EARNING', amount: 50000, sortOrder: 1 }], 1, 2026);
-    const feb = await PayrollService.applyStatutoryComponents(prisma, profile, [{ name: 'Basic Salary', type: 'EARNING', amount: 50000, sortOrder: 1 }], 2, 2026);
+    const jan = await PayrollService.applyStatutoryComponents(prisma, profile, [{ name: 'Basic Salary', type: 'EARNING', amount: 50000, sortOrder: 1 }], 50000, 1, 2026);
+    const feb = await PayrollService.applyStatutoryComponents(prisma, profile, [{ name: 'Basic Salary', type: 'EARNING', amount: 50000, sortOrder: 1 }], 50000, 2, 2026);
     const ptRow = (r) => r.components.find((c) => c.name === 'Professional Tax');
     expect(ptRow(jan).amount).toBe(200);
     expect(ptRow(feb).amount).toBe(300);
@@ -156,7 +156,7 @@ describe('Professional Tax — statutory engine integration (applyStatutoryCompo
     const prisma = fakePrisma();
     prisma.payrollStatutorySetting.findMany.mockResolvedValue([]);
     const profile = { stateCode: 'MH', ptCategory: null, gender: null };
-    const r = await PayrollService.applyStatutoryComponents(prisma, profile, [{ name: 'Basic Salary', type: 'EARNING', amount: 50000, sortOrder: 1 }], 3, 2026);
+    const r = await PayrollService.applyStatutoryComponents(prisma, profile, [{ name: 'Basic Salary', type: 'EARNING', amount: 50000, sortOrder: 1 }], 50000, 3, 2026);
     const pt = r.appliedSettings.find((s) => s.type === 'PT');
     expect(r.components.find((c) => c.name === 'Professional Tax').amount).toBe(0);
     expect(pt.pt.skipReason).toBe('NO_CATEGORY');
@@ -173,7 +173,7 @@ describe('Professional Tax — statutory engine integration (applyStatutoryCompo
       ptExempt: true, ptExemptionStatus: 'APPROVED',
       ptExemptionValidFrom: '2026-01-01', ptExemptionValidUntil: '2026-12-31',
     };
-    const r = await PayrollService.applyStatutoryComponents(prisma, profile, [{ name: 'Basic Salary', type: 'EARNING', amount: 50000, sortOrder: 1 }], 3, 2026);
+    const r = await PayrollService.applyStatutoryComponents(prisma, profile, [{ name: 'Basic Salary', type: 'EARNING', amount: 50000, sortOrder: 1 }], 50000, 3, 2026);
     const pt = r.appliedSettings.find((s) => s.type === 'PT');
     expect(r.components.find((c) => c.name === 'Professional Tax').amount).toBe(0);
     expect(pt.pt.isExempt).toBe(true);
@@ -185,7 +185,7 @@ describe('Professional Tax — statutory engine integration (applyStatutoryCompo
     const prisma = fakePrisma([], flatPT);
     prisma.payrollStatutorySetting.findMany.mockResolvedValue([flatPT]);
     const profile = { stateCode: null, pfApplicable: false };
-    const r = await PayrollService.applyStatutoryComponents(prisma, profile, [{ name: 'Basic Salary', type: 'EARNING', amount: 50000, sortOrder: 1 }], 3, 2026);
+    const r = await PayrollService.applyStatutoryComponents(prisma, profile, [{ name: 'Basic Salary', type: 'EARNING', amount: 50000, sortOrder: 1 }], 50000, 3, 2026);
     expect(r.components.find((c) => c.name === 'Professional Tax').amount).toBe(200);
   });
 });

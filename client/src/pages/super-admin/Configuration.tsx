@@ -615,8 +615,9 @@ function CalculationPanel({ payheads, onFormulaSaved }: { payheads: SalaryPayhea
           Each component's formula — e.g. <code className="rounded bg-slate-100 px-1 text-[11px]">CTC*50%</code> — is what the
           Calculate action on an employee's Salary tab evaluates. You can reference <b>CTC</b>, <b>MONTHLY_CTC</b>,
           <b> ANNUAL_CTC</b>, <b>GROSS</b> (total of all EARNING components) and the component codes
-          (e.g. <b>BASIC</b>, <b>HRA</b>) — full component names work too (e.g. <b>BASIC_SALARY</b>).
-          A blank formula means a fixed 0-amount line.
+          (e.g. <b>BASIC</b>, <b>HRA</b>). Use <b>IF(condition, a, b)</b>, <b>MIN(…)</b>, <b>MAX(…)</b> and
+          comparisons (e.g. <code className="rounded bg-slate-100 px-1 text-[11px]">IF(Basic&le;25000, Basic*12%, 3000)</code>) so one
+          component handles both salary tiers. A blank formula means a fixed 0-amount line.
         </p>
         {payheads.length === 0 ? (
           <p className="py-8 text-center text-[13px] text-slate-400">Add salary components first (Salary Components tab), then set their formulas here.</p>
@@ -658,10 +659,11 @@ function CalculationPanel({ payheads, onFormulaSaved }: { payheads: SalaryPayhea
                 ['basicPct', 'Basic (% of CTC)'],
                 ['hraPctOfBasic', 'HRA (% of Basic)'],
                 ['pfPct', 'PF (%)'],
-                ['pfCap', 'PF Cap (on Basic)'],
+                ['pfWageCap', 'PF Wage Cap (₹)'],
+                ['pfCap', 'PF Cap (legacy, on Basic)'],
                 ['esicEmployerPct', 'ESI Employer (%)'],
                 ['esicEmployeePct', 'ESI Employee (%)'],
-                ['esicWageCeiling', 'ESI Wage Ceiling'],
+                ['esicWageCeiling', 'ESI Wage Ceiling (₹)'],
                 ['professionTax', 'Profession Tax (₹)'],
               ] as [keyof SalaryRules, string][]).map(([key, label]) => (
                 <div key={key}>

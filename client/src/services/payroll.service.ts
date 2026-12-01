@@ -167,12 +167,16 @@ export interface SalaryRules {
   hraPctOfBasic: number;
   pfPct: number;
   pfCap: number;
+  /** Statutory CTC v3: PF contribution-wage ceiling (₹25,000 default). */
+  pfWageCap: number;
   esicEmployerPct: number;
   esicEmployeePct: number;
   esicWageCeiling: number;
   professionTax: number;
   workingDaysMonth: number;
   notes: string;
+  /** Sub-configuration blob (PF split + ESIC contribution periods). */
+  configuration?: { pf?: Record<string, unknown>; esic?: Record<string, unknown> };
 }
 
 export interface SalarySplitPreview {
@@ -183,6 +187,10 @@ export interface SalarySplitPreview {
   grossEarnings: number;
   totalDeductions: number;
   netPay: number;
+  /** Statutory CTC v3 additions (preview sanity-check). */
+  gross?: number;
+  pfWage?: number;
+  esicApplies?: boolean;
 }
 
 export interface PayrollSummary {
