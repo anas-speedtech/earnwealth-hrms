@@ -217,7 +217,7 @@ function WfhAllocationPanel() {
 /* ---------------- Salary Components (payhead catalog) ---------------- */
 
 function SalaryComponentsPanel({ payheads, loading, onChanged }: { payheads: SalaryPayhead[]; loading: boolean; onChanged: () => void }) {
-  const [form, setForm] = useState({ code: '', name: '', type: 'EARNING' as 'EARNING' | 'DEDUCTION', formula: '' });
+  const [form, setForm] = useState({ code: '', name: '', type: 'EARNING' as 'EARNING' | 'DEDUCTION', formula: '', showOnTeamSalary: true });
   const [saving, setSaving] = useState(false);
 
   // ---- Configuration change history (the audit trail) ----------------------
@@ -240,7 +240,7 @@ function SalaryComponentsPanel({ payheads, loading, onChanged }: { payheads: Sal
 
   // ---- Edit a component + complete calculation preview ---------------------
   const [editing, setEditing] = useState<SalaryPayhead | null>(null);
-  const [editForm, setEditForm] = useState({ name: '', description: '', formula: '', isActive: true });
+  const [editForm, setEditForm] = useState({ name: '', description: '', formula: '', isActive: true, showOnTeamSalary: true });
   const [editCtc, setEditCtc] = useState('60000');
   const [editSaving, setEditSaving] = useState(false);
   const [preview, setPreview] = useState<SalaryCalculateResult | null>(null);
@@ -248,7 +248,13 @@ function SalaryComponentsPanel({ payheads, loading, onChanged }: { payheads: Sal
 
   const openEdit = (payhead: SalaryPayhead) => {
     setEditing(payhead);
-    setEditForm({ name: payhead.name, description: payhead.description || '', formula: payhead.formula || '', isActive: payhead.isActive });
+    setEditForm({
+      name: payhead.name,
+      description: payhead.description || '',
+      formula: payhead.formula || '',
+      isActive: payhead.isActive,
+      showOnTeamSalary: payhead.showOnTeamSalary !== false,
+    });
     setPreview(null);
   };
 
@@ -282,6 +288,7 @@ function SalaryComponentsPanel({ payheads, loading, onChanged }: { payheads: Sal
         description: editForm.description.trim() || null,
         formula: editForm.formula.trim() || null,
         isActive: editForm.isActive,
+        showOnTeamSalary: editForm.showOnTeamSalary,
       });
       toast.success(`${editing.code} updated. Applies to future runs only.`);
       setEditing(null);
@@ -304,9 +311,10 @@ function SalaryComponentsPanel({ payheads, loading, onChanged }: { payheads: Sal
         name: form.name.trim(),
         type: form.type,
         formula: form.formula.trim() || undefined,
+        showOnTeamSalary: form.showOnTeamSalary,
       });
       toast.success('Salary component added.');
-      setForm({ code: '', name: '', type: 'EARNING', formula: '' });
+      setForm({ code: '', name: '', type: 'EARNING', formula: '', showOnTeamSalary: true });
       onChanged();
     } catch (err: unknown) {
       const message = (err as { response?: { data?: { error?: { message?: string } } } })?.response?.data?.error?.message || 'Could not add the component.';
@@ -318,6 +326,17 @@ function SalaryComponentsPanel({ payheads, loading, onChanged }: { payheads: Sal
 
   const handleToggle = async (payhead: SalaryPayhead) => {
     await payrollService.updatePayhead(payhead.id, { isActive: !payhead.isActive }).then(onChanged).catch(() => toast.error('Could not update the component.'));
+  };
+
+  const handleToggleTeamSalary = async (payhead: SalaryPayhead) => {
+    const nextVal = !(payhead.showOnTeamSalary !== false);
+    try {
+      await payrollService.updatePayhead(payhead.id, { showOnTeamSalary: nextVal });
+      toast.success(`${payhead.name} ${nextVal ? 'will now show' : 'hidden'} on Team-Salary section.`);
+      onChanged();
+    } catch {
+      toast.error('Could not update Team-Salary visibility.');
+    }
   };
 
   const handleDelete = async (payhead: SalaryPayhead) => {
@@ -345,6 +364,17 @@ function SalaryComponentsPanel({ payheads, loading, onChanged }: { payheads: Sal
           <div className="col-span-2 md:col-span-4">
             <input placeholder="Formula (optional, e.g. CTC*10% — leaves it blank for a fixed-amount line)" value={form.formula} onChange={(e) => setForm({ ...form, formula: e.target.value })} className={`${inputCls} font-mono`} />
           </div>
+          <div className="col-span-2 md:col-span-4">
+            <label className="inline-flex cursor-pointer items-center gap-2 text-[13px] text-slate-700">
+              <input
+                type="checkbox"
+                checked={form.showOnTeamSalary}
+                onChange={(e) => setForm({ ...form, showOnTeamSalary: e.target.checked })}
+                className="h-4 w-4 rounded border-slate-300 text-cyan-600 focus:ring-cyan-500"
+              />
+              <span>Show on Team-Salary section</span>
+            </label>
+          </div>
         </div>
       </div>
 
@@ -361,6 +391,7 @@ function SalaryComponentsPanel({ payheads, loading, onChanged }: { payheads: Sal
                   <th className="px-4 py-2.5">Name</th>
                   <th className="px-4 py-2.5">Type</th>
                   <th className="px-4 py-2.5">Status</th>
+                  <th className="px-4 py-2.5">Show on Team-Salary</th>
                   <th className="px-4 py-2.5 text-right">Actions</th>
                 </tr>
               </thead>
@@ -377,6 +408,19 @@ function SalaryComponentsPanel({ payheads, loading, onChanged }: { payheads: Sal
                     </td>
                     <td className="px-4 py-3">
                       <span className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${h.isActive ? 'bg-emerald-100 text-emerald-700' : 'bg-slate-100 text-slate-600'}`}>{h.isActive ? 'Active' : 'Inactive'}</span>
+                    </td>
+                    <td className="px-4 py-3">
+                      <label className="inline-flex cursor-pointer items-center gap-2 text-[12px] text-slate-700">
+                        <input
+                          type="checkbox"
+                          checked={h.showOnTeamSalary !== false}
+                          onChange={() => void handleToggleTeamSalary(h)}
+                          className="h-4 w-4 rounded border-slate-300 text-cyan-600 focus:ring-cyan-500"
+                        />
+                        <span className={h.showOnTeamSalary !== false ? 'font-medium text-cyan-700' : 'text-slate-400'}>
+                          {h.showOnTeamSalary !== false ? 'Shown' : 'Hidden'}
+                        </span>
+                      </label>
                     </td>
                     <td className="px-4 py-3 text-right">
                       <div className="flex items-center gap-2 justify-end">
@@ -461,11 +505,16 @@ function SalaryComponentsPanel({ payheads, loading, onChanged }: { payheads: Sal
                 <label className="mb-1 block text-[12px] font-medium text-slate-600">Formula (blank = fixed 0)</label>
                 <input value={editForm.formula} onChange={(e) => setEditForm((p) => ({ ...p, formula: e.target.value }))} className={`${inputCls} font-mono`} placeholder="e.g. CTC*12%" />
               </div>
-              <div className="flex items-end">
+              <div className="flex flex-col justify-end gap-2">
                 <label className="flex items-center gap-2 text-[13px] text-slate-700">
                   <input type="checkbox" checked={editForm.isActive} onChange={(e) => setEditForm((p) => ({ ...p, isActive: e.target.checked }))}
                     className="h-4 w-4 rounded border-slate-300 text-cyan-600 focus:ring-cyan-500" />
-                  <span>Active (offered on the Salary tab)</span>
+                  <span>Active</span>
+                </label>
+                <label className="flex items-center gap-2 text-[13px] text-slate-700">
+                  <input type="checkbox" checked={editForm.showOnTeamSalary} onChange={(e) => setEditForm((p) => ({ ...p, showOnTeamSalary: e.target.checked }))}
+                    className="h-4 w-4 rounded border-slate-300 text-cyan-600 focus:ring-cyan-500" />
+                  <span>Show on Team-Salary section</span>
                 </label>
               </div>
             </div>

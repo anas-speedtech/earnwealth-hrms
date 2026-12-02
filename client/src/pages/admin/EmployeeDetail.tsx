@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
-import { UserRound, IdCard, CircleDollarSign, FileText, ShieldCheck, Save, Loader2, Upload, Trash2, Link as LinkIcon, Check, RefreshCw } from 'lucide-react';
+import { UserRound, IdCard, CircleDollarSign, FileText, ShieldCheck, Loader2, Upload, Trash2, Link as LinkIcon, Check, RefreshCw, Download, Calculator, Lock, Unlock } from 'lucide-react';
 import Header from '../../components/layout/Header';
 import DashboardShell from '../../components/layout/DashboardShell';
 import Button from '../../components/ui/Button';
@@ -8,7 +8,6 @@ import Spinner from '../../components/ui/Spinner';
 import { organizationService } from '../../services/organization.service';
 import {
   payrollService,
-  SalaryCalculateResult,
   EmployeePayrollProfile,
   EmployeeDocumentMeta,
   EmployeeDocKind,
@@ -741,140 +740,603 @@ function PfEsiTab({ employeeId, canEdit }: { employeeId: string; canEdit: boolea
 
 /* ============================ 4 · SALARY ============================ */
 
+interface TeamSalaryRow {
+  code: string;
+  name: string;
+  type: 'EARNING' | 'DEDUCTION';
+  formula: string;
+  selected: boolean;
+  monthly: number;
+  annual: number;
+  manualInput: string;
+  calculated: boolean;
+  calculating: boolean;
+}
+
+interface CtcSummary {
+  monthlyCTC: number;
+  annualCTC: number;
+  grossMonthly: number;
+  grossAnnual: number;
+  deductionsMonthly: number;
+  deductionsAnnual: number;
+  netMonthly: number;
+  netAnnual: number;
+}
+
+const round2 = (n: number) => Math.round((Number(n) || 0) * 100) / 100;
+
+function computeSummaryFromRows(selectedRows: TeamSalaryRow[]): CtcSummary {
+  const grossMonthly = round2(selectedRows.filter((r) => r.type === 'EARNING').reduce((s, r) => s + r.monthly, 0));
+  const deductionsMonthly = round2(selectedRows.filter((r) => r.type === 'DEDUCTION').reduce((s, r) => s + r.monthly, 0));
+  const netMonthly = round2(grossMonthly - deductionsMonthly);
+  const monthlyCTC = grossMonthly;
+  return {
+    monthlyCTC,
+    annualCTC: round2(monthlyCTC * 12),
+    grossMonthly,
+    grossAnnual: round2(grossMonthly * 12),
+    deductionsMonthly,
+    deductionsAnnual: round2(deductionsMonthly * 12),
+    netMonthly,
+    netAnnual: round2(netMonthly * 12),
+  };
+}
+
 function SalaryTab({ employeeId, employeeName, canEdit }: { employeeId: string; employeeName: string; canEdit: boolean }) {
   const [annualCtc, setAnnualCtc] = useState('');
-  const [result, setResult] = useState<SalaryCalculateResult | null>(null);
-  const [included, setIncluded] = useState<Record<string, boolean>>({});
-  const [calculating, setCalculating] = useState(false);
+  const [structureId, setStructureId] = useState<string | number | null>(null);
+  const [isFrozen, setIsFrozen] = useState(false);
+  const [frozenAt, setFrozenAt] = useState<string | null>(null);
+  const [initialLoading, setInitialLoading] = useState(true);
+  const [loadingComponents, setLoadingComponents] = useState(false);
+  const [rows, setRows] = useState<TeamSalaryRow[]>([]);
+  const [ctcSummary, setCtcSummary] = useState<CtcSummary | null>(null);
   const [saving, setSaving] = useState(false);
+  const [unfreezing, setUnfreezing] = useState(false);
   const [note, setNote] = useState<string | null>(null);
 
-  const monthlyCtc = Number(annualCtc) > 0 ? Math.round((Number(annualCtc) / 12) * 100) / 100 : 0;
+  const monthlyCtcInput = Number(annualCtc) > 0 ? round2(Number(annualCtc) / 12) : 0;
+  const editable = canEdit && !isFrozen;
 
-  const overrides = useCallback(() => {
-    if (!result) return [];
-    return result.components.map((c) => ({
-      code: c.code,
-      included: included[c.code] !== undefined ? Boolean(included[c.code]) : c.displayOnPayslip,
-    }));
-  }, [result, included]);
+  // Load any existing saved salary structure for this employee on mount
+  useEffect(() => {
+    let mounted = true;
+    setInitialLoading(true);
+    setNote(null);
+    Promise.all([
+      payrollService.getSalaryStructure(employeeId).catch(() => null),
+      payrollService.listPayheads({ activeOnly: true, teamSalaryOnly: true }).catch(() => []),
+    ])
+      .then(([existing, payheads]) => {
+        if (!mounted) return;
+        if (existing) {
+          setStructureId(existing.id);
+          setIsFrozen(Boolean(existing.isFrozen));
+          setFrozenAt(existing.frozenAt || null);
+          const mCtc = Number(existing.monthlyCTC) || 0;
+          setAnnualCtc(mCtc > 0 ? String(round2(mCtc * 12)) : '');
 
-  const calculate = async () => {
-    if (Number(annualCtc) <= 0) { toast.error('Enter the annual CTC first.'); return; }
-    setCalculating(true);
+          const savedByCode = new Map(
+            (existing.components || []).map((c) => [String(c.payheadCode || c.description || c.name).toUpperCase(), c])
+          );
+          const merged: TeamSalaryRow[] = [];
+          const seenCodes = new Set<string>();
+
+          // First include configured Team-Salary payheads (pre-checked if in saved structure)
+          for (const p of payheads) {
+            const code = p.code.toUpperCase();
+            seenCodes.add(code);
+            const saved = savedByCode.get(code);
+            if (saved) {
+              const m = round2(Number(saved.amount) || 0);
+              merged.push({
+                code: p.code,
+                name: p.name,
+                type: p.type,
+                formula: p.formula || saved.formula || '',
+                selected: true,
+                monthly: m,
+                annual: round2(m * 12),
+                manualInput: p.formula ? '' : String(m),
+                calculated: true,
+                calculating: false,
+              });
+            } else if (!existing.isFrozen) {
+              merged.push({
+                code: p.code,
+                name: p.name,
+                type: p.type,
+                formula: p.formula || '',
+                selected: false,
+                monthly: 0,
+                annual: 0,
+                manualInput: '',
+                calculated: false,
+                calculating: false,
+              });
+            }
+          }
+
+          // Include any saved components whose payhead was later hidden or renamed
+          for (const c of existing.components || []) {
+            const code = String(c.payheadCode || c.description || c.name).toUpperCase();
+            if (seenCodes.has(code)) continue;
+            const m = round2(Number(c.amount) || 0);
+            merged.push({
+              code,
+              name: c.name,
+              type: c.type === 'DEDUCTION' ? 'DEDUCTION' : 'EARNING',
+              formula: c.formula || '',
+              selected: true,
+              monthly: m,
+              annual: round2(m * 12),
+              manualInput: c.formula ? '' : String(m),
+              calculated: true,
+              calculating: false,
+            });
+          }
+
+          setRows(merged);
+          const selectedSaved = merged.filter((r) => r.selected);
+          if (selectedSaved.length > 0) {
+            const summary = computeSummaryFromRows(selectedSaved);
+            setCtcSummary({
+              ...summary,
+              monthlyCTC: mCtc > 0 ? mCtc : summary.monthlyCTC,
+              annualCTC: mCtc > 0 ? round2(mCtc * 12) : summary.annualCTC,
+            });
+          }
+        }
+      })
+      .finally(() => {
+        if (mounted) setInitialLoading(false);
+      });
+    return () => { mounted = false; };
+  }, [employeeId]);
+
+  const loadComponents = async () => {
+    setLoadingComponents(true);
     setNote(null);
     try {
-      const r = await payrollService.calculateSalary(employeeId, Math.round((Number(annualCtc) / 12) * 100) / 100);
-      setResult(r);
-      // Default every row to the payhead's payslip flag.
-      setIncluded(Object.fromEntries(r.components.map((c) => [c.code, c.displayOnPayslip])));
+      const payheads = await payrollService.listPayheads({ activeOnly: true, teamSalaryOnly: true });
+      if (payheads.length === 0) {
+        setNote('No salary components are enabled for Team-Salary. Enable "Show on Team-Salary section" under Configuration → Salary Components.');
+        setRows([]);
+        setCtcSummary(null);
+        return;
+      }
+      setRows(
+        payheads.map((p) => ({
+          code: p.code,
+          name: p.name,
+          type: p.type,
+          formula: p.formula || '',
+          selected: false,
+          monthly: 0,
+          annual: 0,
+          manualInput: '',
+          calculated: false,
+          calculating: false,
+        }))
+      );
+      setCtcSummary(null);
+      toast.success(`Loaded ${payheads.length} salary component${payheads.length === 1 ? '' : 's'}. Select required components and calculate each row.`);
     } catch (err) {
-      const msg = (err as { response?: { data?: { error?: { message?: string } } } }).response?.data?.error?.message || 'Calculation failed.';
+      const msg = (err as { response?: { data?: { error?: { message?: string } } } })?.response?.data?.error?.message || 'Could not load salary components.';
       setNote(msg);
-      setResult(null);
     } finally {
-      setCalculating(false);
+      setLoadingComponents(false);
     }
   };
 
-  const saveStructure = async () => {
-    if (!result) return;
+  const toggleRow = (code: string, checked: boolean) => {
+    setRows((prev) =>
+      prev.map((r) =>
+        r.code === code
+          ? {
+              ...r,
+              selected: checked,
+              ...(checked ? {} : { monthly: 0, annual: 0, calculated: false }),
+            }
+          : r
+      )
+    );
+    setCtcSummary(null);
+  };
+
+  const toggleAllRows = (checked: boolean) => {
+    setRows((prev) =>
+      prev.map((r) => ({
+        ...r,
+        selected: checked,
+        ...(checked ? {} : { monthly: 0, annual: 0, calculated: false }),
+      }))
+    );
+    setCtcSummary(null);
+  };
+
+  const updateManualInput = (code: string, val: string) => {
+    setRows((prev) =>
+      prev.map((r) => (r.code === code ? { ...r, manualInput: val, calculated: false } : r))
+    );
+    setCtcSummary(null);
+  };
+
+  const calculateRow = async (target: TeamSalaryRow) => {
+    if (!target.selected) {
+      toast.error(`Select "${target.name}" first before calculating.`);
+      return;
+    }
+    setNote(null);
+    setRows((prev) => prev.map((r) => (r.code === target.code ? { ...r, calculating: true } : r)));
+    try {
+      const currentValues: Record<string, number> = {};
+      for (const r of rows) {
+        if (r.selected && r.calculated && r.code !== target.code) {
+          currentValues[r.code] = r.monthly;
+        }
+      }
+      const manualAmount =
+        !target.formula && target.manualInput.trim() !== '' && Number.isFinite(Number(target.manualInput))
+          ? Number(target.manualInput)
+          : null;
+
+      const res = await payrollService.calculateSalaryRow({
+        employeeId,
+        monthlyCTC: monthlyCtcInput,
+        code: target.code,
+        currentValues,
+        manualAmount,
+      });
+
+      setRows((prev) =>
+        prev.map((r) =>
+          r.code === target.code
+            ? {
+                ...r,
+                monthly: res.monthly,
+                annual: res.annual,
+                manualInput: !r.formula ? String(res.monthly) : r.manualInput,
+                calculated: true,
+                calculating: false,
+              }
+            : r
+        )
+      );
+      setCtcSummary(null);
+    } catch (err) {
+      const msg = (err as { response?: { data?: { error?: { message?: string } } } })?.response?.data?.error?.message || `Could not calculate ${target.name}.`;
+      setNote(msg);
+      toast.error(msg);
+      setRows((prev) => prev.map((r) => (r.code === target.code ? { ...r, calculating: false } : r)));
+    }
+  };
+
+  const calculateCtc = () => {
+    setNote(null);
+    const selectedRows = rows.filter((r) => r.selected);
+    if (selectedRows.length === 0) {
+      toast.error('Select at least one salary component first.');
+      return;
+    }
+    const uncalculated = selectedRows.filter((r) => !r.calculated);
+    if (uncalculated.length > 0) {
+      const names = uncalculated.map((r) => r.name).join(', ');
+      const msg = `Click "Calculate" on each selected row first: ${names}.`;
+      setNote(msg);
+      toast.error(msg);
+      return;
+    }
+    const hasEarning = selectedRows.some((r) => r.type === 'EARNING');
+    if (!hasEarning) {
+      toast.error('Select and calculate at least one Earning component.');
+      return;
+    }
+    const summary = computeSummaryFromRows(selectedRows);
+    setCtcSummary(summary);
+    if (!annualCtc || Number(annualCtc) <= 0) {
+      setAnnualCtc(String(summary.annualCTC));
+    }
+    toast.success('Monthly & Annual CTC calculated.');
+  };
+
+  const saveAndFreeze = async () => {
+    if (!ctcSummary) {
+      toast.error('Click "Calculate CTC" before saving and freezing.');
+      return;
+    }
+    const selectedRows = rows.filter((r) => r.selected && r.calculated);
+    if (selectedRows.length === 0) {
+      toast.error('No calculated components to save.');
+      return;
+    }
     setSaving(true);
     setNote(null);
     try {
-      await payrollService.calculateSalary(employeeId, result.monthlyCTC, { persist: true, overrides: overrides() });
-      toast.success(`Salary structure saved for ${employeeName}.`);
+      const saved = await payrollService.saveAndFreezeSalaryStructure(employeeId, {
+        monthlyCTC: ctcSummary.monthlyCTC,
+        freeze: true,
+        components: selectedRows.map((r) => ({
+          code: r.code,
+          name: r.name,
+          type: r.type,
+          formula: r.formula || null,
+          monthly: r.monthly,
+        })),
+      });
+      setStructureId(saved.id);
+      setIsFrozen(true);
+      setFrozenAt(saved.frozenAt || new Date().toISOString());
+      setRows(selectedRows);
+      setAnnualCtc(String(round2(Number(saved.monthlyCTC) * 12)));
+      toast.success(`Salary structure saved and frozen for ${employeeName}.`);
     } catch (err) {
-      const msg = (err as { response?: { data?: { error?: { message?: string } } } }).response?.data?.error?.message || 'Could not save the structure.';
+      const msg = (err as { response?: { data?: { error?: { message?: string } } } })?.response?.data?.error?.message || 'Could not save and freeze the salary structure.';
       setNote(msg);
+      toast.error(msg);
     } finally {
       setSaving(false);
     }
   };
 
-  // Difference = entered CTC minus what the components currently sum to.
-  const difference = result ? Math.round((result.monthlyCTC - result.totals.grossMonthly) * 100) / 100 : 0;
+  const enableModification = async () => {
+    if (!structureId) return;
+    setUnfreezing(true);
+    setNote(null);
+    try {
+      await payrollService.unfreezeSalaryStructure(structureId);
+      setIsFrozen(false);
+      setFrozenAt(null);
+      // Also bring in any other Team-Salary payheads (unchecked) so HR can add/remove components
+      const payheads = await payrollService.listPayheads({ activeOnly: true, teamSalaryOnly: true }).catch(() => []);
+      setRows((prev) => {
+        const existingByCode = new Map(prev.map((r) => [r.code.toUpperCase(), r]));
+        const next: TeamSalaryRow[] = [];
+        const seen = new Set<string>();
+        for (const p of payheads) {
+          const code = p.code.toUpperCase();
+          seen.add(code);
+          const ex = existingByCode.get(code);
+          next.push(
+            ex || {
+              code: p.code,
+              name: p.name,
+              type: p.type,
+              formula: p.formula || '',
+              selected: false,
+              monthly: 0,
+              annual: 0,
+              manualInput: '',
+              calculated: false,
+              calculating: false,
+            }
+          );
+        }
+        for (const r of prev) {
+          if (!seen.has(r.code.toUpperCase())) next.push(r);
+        }
+        return next;
+      });
+      toast.success('Salary structure enabled for modification.');
+    } catch (err) {
+      const msg = (err as { response?: { data?: { error?: { message?: string } } } })?.response?.data?.error?.message || 'Could not enable modification.';
+      setNote(msg);
+      toast.error(msg);
+    } finally {
+      setUnfreezing(false);
+    }
+  };
+
+  const allSelected = rows.length > 0 && rows.every((r) => r.selected);
+  const selectedCount = rows.filter((r) => r.selected).length;
+  const difference =
+    ctcSummary && monthlyCtcInput > 0 ? round2(monthlyCtcInput - ctcSummary.monthlyCTC) : 0;
+
+  if (initialLoading) {
+    return (
+      <div className="flex items-center justify-center py-12">
+        <Spinner size="md" />
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-5">
-      <Card title="Salary Structure" subtitle="Enter the Annual CTC and run Calculate — components populate from the formulas set under Configuration → Calculation.">
+      <Card
+        title="Salary Structure"
+        subtitle="Load salary components configured for Team-Salary, select the required rows, calculate each row, then run Calculate CTC and Save & Freeze."
+      >
+        {isFrozen && (
+          <div className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50/80 px-4 py-3">
+            <div className="flex items-center gap-2.5 text-[13px] text-amber-900">
+              <Lock size={15} className="shrink-0 text-amber-600" />
+              <span>
+                <strong>Frozen</strong> — This salary structure is saved and locked
+                {frozenAt ? ` (${new Date(frozenAt).toLocaleString('en-IN', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' })})` : ''}.
+                Enable modification to make changes.
+              </span>
+            </div>
+            {canEdit && (
+              <Button size="sm" variant="secondary" onClick={enableModification} isLoading={unfreezing}>
+                <Unlock size={13} className="mr-1.5" /> Enable Modification
+              </Button>
+            )}
+          </div>
+        )}
+
         <div className="mb-5 flex flex-wrap items-end gap-6">
           <div>
             <label className="mb-1.5 block text-[12px] font-medium text-slate-600">CTC (annual) *</label>
-            <input type="number" min="0" value={annualCtc} onChange={(e) => setAnnualCtc(e.target.value)} disabled={!canEdit}
-              placeholder="e.g. 660000" className={`${fieldInputClass} w-44 text-right`} />
+            <input
+              type="number"
+              min="0"
+              value={annualCtc}
+              onChange={(e) => {
+                setAnnualCtc(e.target.value);
+                setCtcSummary(null);
+              }}
+              disabled={!editable}
+              placeholder="e.g. 660000"
+              className={`${fieldInputClass} w-44 text-right`}
+            />
           </div>
           <div>
             <label className="mb-1.5 block text-[12px] font-medium text-slate-600">Monthly CTC</label>
-            <div className="rounded-lg bg-slate-50 px-3.5 py-2 text-[13px] font-medium text-slate-700 ring-1 ring-inset ring-slate-200">{inr(monthlyCtc)}</div>
+            <div className="rounded-lg bg-slate-50 px-3.5 py-2 text-[13px] font-medium text-slate-700 ring-1 ring-inset ring-slate-200">
+              {inr(ctcSummary ? ctcSummary.monthlyCTC : monthlyCtcInput)}
+            </div>
           </div>
-          <div className="flex gap-2">
-            <Button onClick={calculate} disabled={!canEdit} isLoading={calculating}>
-              <RefreshCw size={14} className={calculating ? 'animate-spin' : 'mr-1.5'} /> Calculate
+          <div className="flex flex-wrap gap-2">
+            <Button onClick={loadComponents} disabled={!editable} isLoading={loadingComponents}>
+              <Download size={14} className="mr-1.5" /> Load
             </Button>
-            {result && canEdit && <Button variant="secondary" onClick={saveStructure} isLoading={saving}><Save size={14} className="mr-1.5" /> Save Structure</Button>}
+            {rows.length > 0 && editable && (
+              <Button variant="secondary" onClick={calculateCtc} disabled={selectedCount === 0}>
+                <Calculator size={14} className="mr-1.5" /> Calculate CTC
+              </Button>
+            )}
+            {ctcSummary && editable && (
+              <Button onClick={saveAndFreeze} isLoading={saving}>
+                <Lock size={14} className="mr-1.5" /> Save & Freeze
+              </Button>
+            )}
           </div>
         </div>
 
         {note && <div className="mb-4 rounded-lg border border-red-200 bg-red-50 px-3.5 py-2.5 text-[13px] text-red-700">{note}</div>}
 
-        {result ? (
+        {rows.length > 0 ? (
           <>
             <div className="overflow-x-auto rounded-lg border border-slate-100">
               <table className="w-full">
                 <thead className="bg-slate-50/60 text-left text-[11px] font-semibold uppercase tracking-wide text-slate-400">
                   <tr>
-                    <th className="px-4 py-2.5 w-10"><span className="sr-only">On payslip</span></th>
+                    <th className="w-10 px-4 py-2.5">
+                      <input
+                        type="checkbox"
+                        checked={allSelected}
+                        disabled={!editable}
+                        onChange={(e) => toggleAllRows(e.target.checked)}
+                        className="h-4 w-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
+                        title="Select all components"
+                      />
+                    </th>
                     <th className="px-4 py-2.5">Pay Component</th>
                     <th className="px-4 py-2.5">Formula</th>
                     <th className="px-4 py-2.5 text-right">Monthly</th>
                     <th className="px-4 py-2.5 text-right">Annual</th>
+                    <th className="px-4 py-2.5 text-right">Action</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
-                  {result.components.map((c) => (
-                    <tr key={c.code} className="hover:bg-slate-50/60">
+                  {rows.map((r) => (
+                    <tr key={r.code} className={`hover:bg-slate-50/60 ${!r.selected ? 'opacity-65' : ''}`}>
                       <td className="px-4 py-2.5">
-                        <input type="checkbox" checked={included[c.code] !== undefined ? included[c.code] : c.displayOnPayslip}
-                          disabled={!canEdit}
-                          onChange={(e) => setIncluded((p) => ({ ...p, [c.code]: e.target.checked }))}
+                        <input
+                          type="checkbox"
+                          checked={r.selected}
+                          disabled={!editable}
+                          onChange={(e) => toggleRow(r.code, e.target.checked)}
                           className="h-4 w-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
-                          title="Consider on the payslip" />
+                          title="Select component"
+                        />
                       </td>
                       <td className="px-4 py-2.5 text-[13px] font-medium text-slate-900">
-                        {c.name}
-                        <span className={`ml-2 rounded-full px-1.5 py-0.5 text-[10px] font-medium ${c.type === 'EARNING' ? 'bg-emerald-50 text-emerald-700' : 'bg-red-50 text-red-700'}`}>{c.type}</span>
+                        {r.name}
+                        <span
+                          className={`ml-2 rounded-full px-1.5 py-0.5 text-[10px] font-medium ${
+                            r.type === 'EARNING' ? 'bg-emerald-50 text-emerald-700' : 'bg-red-50 text-red-700'
+                          }`}
+                        >
+                          {r.type}
+                        </span>
                       </td>
-                      <td className="px-4 py-2.5 text-[13px] font-mono text-slate-500">{c.formula || '0'}</td>
-                      <td className="px-4 py-2.5 text-right text-[13px] text-slate-700">{inr(c.monthly)}</td>
-                      <td className="px-4 py-2.5 text-right text-[13px] text-slate-700">{inr(c.annual)}</td>
+                      <td className="px-4 py-2.5 font-mono text-[12px] text-slate-500">{r.formula || 'Fixed / Statutory'}</td>
+                      <td className="px-4 py-2.5 text-right text-[13px] text-slate-700">
+                        {!r.formula && r.selected && editable ? (
+                          <input
+                            type="number"
+                            min="0"
+                            step="0.01"
+                            value={r.manualInput}
+                            onChange={(e) => updateManualInput(r.code, e.target.value)}
+                            placeholder="Auto / Fixed"
+                            className="w-28 rounded-md border border-slate-300 bg-white px-2 py-1 text-right text-[13px] text-slate-900 outline-none focus:border-cyan-500 focus:ring-1 focus:ring-cyan-500"
+                          />
+                        ) : (
+                          inr(r.monthly)
+                        )}
+                      </td>
+                      <td className="px-4 py-2.5 text-right text-[13px] text-slate-700">{inr(r.annual)}</td>
+                      <td className="px-4 py-2.5 text-right">
+                        <Button
+                          size="sm"
+                          variant={r.calculated ? 'secondary' : 'primary'}
+                          disabled={!editable || !r.selected || r.calculating}
+                          isLoading={r.calculating}
+                          onClick={() => void calculateRow(r)}
+                        >
+                          <RefreshCw size={12} className={r.calculating ? 'animate-spin' : 'mr-1'} />
+                          {r.calculated ? 'Recalculate' : 'Calculate'}
+                        </Button>
+                      </td>
                     </tr>
                   ))}
                 </tbody>
-                <tfoot className="bg-slate-50 text-[13px]">
-                  <tr>
-                    <td className="px-4 py-2.5" colSpan={3}>
-                      <span className="font-semibold text-slate-700">Totals — gross {inr(result.totals.grossMonthly)}/m · deductions {inr(result.totals.deductionsMonthly)}/m</span>
-                    </td>
-                    <td className="px-4 py-2.5 text-right font-bold text-slate-900">{inr(result.totals.netMonthly)}</td>
-                    <td className="px-4 py-2.5 text-right font-bold text-slate-900">{inr(result.totals.netAnnual)}</td>
-                  </tr>
-                </tfoot>
+                {ctcSummary && (
+                  <tfoot className="bg-slate-50 text-[13px]">
+                    <tr>
+                      <td className="px-4 py-2.5" colSpan={3}>
+                        <span className="font-semibold text-slate-700">
+                          Totals — gross {inr(ctcSummary.grossMonthly)}/m · deductions {inr(ctcSummary.deductionsMonthly)}/m
+                        </span>
+                      </td>
+                      <td className="px-4 py-2.5 text-right font-bold text-slate-900">{inr(ctcSummary.netMonthly)}</td>
+                      <td className="px-4 py-2.5 text-right font-bold text-slate-900">{inr(ctcSummary.netAnnual)}</td>
+                      <td className="px-4 py-2.5" />
+                    </tr>
+                  </tfoot>
+                )}
               </table>
             </div>
 
-            <div className="mt-4 flex flex-wrap items-center gap-6">
-              <div>
-                <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-400">Difference Amount (CTC − components)</p>
-                <p className={`text-[15px] font-bold ${Math.abs(difference) < 0.01 ? 'text-emerald-600' : 'text-amber-600'}`}>{inr(difference)}</p>
+            {ctcSummary && (
+              <div className="mt-4 grid grid-cols-2 gap-4 rounded-xl border border-slate-200/80 bg-slate-50/70 p-4 sm:grid-cols-4">
+                <div>
+                  <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-400">Monthly CTC</p>
+                  <p className="mt-0.5 text-[16px] font-bold text-slate-900">{inr(ctcSummary.monthlyCTC)}</p>
+                </div>
+                <div>
+                  <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-400">Annual CTC</p>
+                  <p className="mt-0.5 text-[16px] font-bold text-slate-900">{inr(ctcSummary.annualCTC)}</p>
+                </div>
+                <div>
+                  <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-400">Net Monthly / Annual</p>
+                  <p className="mt-0.5 text-[14px] font-semibold text-emerald-700">
+                    {inr(ctcSummary.netMonthly)} / {inr(ctcSummary.netAnnual)}
+                  </p>
+                </div>
+                <div>
+                  <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-400">Difference (CTC − components)</p>
+                  <p className={`mt-0.5 text-[15px] font-bold ${Math.abs(difference) < 0.01 ? 'text-emerald-600' : 'text-amber-600'}`}>
+                    {inr(difference)}
+                  </p>
+                </div>
               </div>
-              <p className="text-[12px] text-slate-400">
-                Tick the box beside a component to keep it on the payslip. Set the formulas themselves under <span className="font-medium text-slate-600">Configuration → Calculation</span>.
-              </p>
-            </div>
+            )}
+
+            <p className="mt-3 text-[12px] text-slate-400">
+              Select the required components, click <span className="font-medium text-slate-600">Calculate</span> on each row, then click{' '}
+              <span className="font-medium text-slate-600">Calculate CTC</span> to review Monthly/Annual CTC before{' '}
+              <span className="font-medium text-slate-600">Save &amp; Freeze</span>. Manage which components appear here under{' '}
+              <span className="font-medium text-slate-600">Configuration → Salary Components</span>.
+            </p>
           </>
         ) : (
-          <p className="py-8 text-center text-[13px] text-slate-400">Enter the annual CTC and click Calculate to populate every salary component.</p>
+          <p className="py-8 text-center text-[13px] text-slate-400">
+            Enter the annual CTC and click <strong>Load</strong> to load the salary components enabled for Team-Salary.
+          </p>
         )}
       </Card>
     </div>

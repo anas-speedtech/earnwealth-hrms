@@ -25,6 +25,7 @@ export interface SalaryComponentItem {
   amount: string;
   percentage: number | null;
   formula: string | null;
+  payheadCode?: string | null;
   sortOrder: number;
   isActive: boolean;
 }
@@ -38,10 +39,22 @@ export interface SalaryStructureItem {
   monthlyCTC: string;
   currency: string;
   isActive: boolean;
+  isFrozen?: boolean;
+  frozenAt?: string | null;
+  frozenBy?: number | null;
   effectiveFrom: string;
   effectiveTo: string | null;
   createdAt: string;
   components: SalaryComponentItem[];
+}
+
+export interface SalaryRowCalculateResult {
+  code: string;
+  name: string;
+  type: 'EARNING' | 'DEDUCTION';
+  formula: string;
+  monthly: number;
+  annual: number;
 }
 
 export interface PaginatedSalaryStructures {
@@ -146,6 +159,7 @@ export interface SalaryPayhead {
   /** Calculation formula (e.g. "CTC*50%") — blank means a fixed-amount line. */
   formula: string;
   isFixedByDefault: boolean;
+  showOnTeamSalary: boolean;
   sortOrder: number;
   isActive: boolean;
 }
@@ -452,6 +466,61 @@ export const payrollService = {
     const { data } = await axios.post<{ data: SalaryCalculateResult }>(
       `${API_BASE_URL}/payroll/salary-calculate`,
       { employeeId: Number(employeeId), monthlyCTC, persist: options.persist || false, overrides: options.overrides || [] },
+      { headers: { Authorization: `Bearer ${session?.accessToken}` } },
+    );
+    return data.data;
+  },
+
+  async calculateSalaryRow(payload: {
+    employeeId: string;
+    monthlyCTC: number;
+    code: string;
+    currentValues?: Record<string, number>;
+    manualAmount?: number | null;
+  }): Promise<SalaryRowCalculateResult> {
+    const session = getSession();
+    const { data } = await axios.post<{ data: SalaryRowCalculateResult }>(
+      `${API_BASE_URL}/payroll/salary-calculate-row`,
+      {
+        employeeId: Number(payload.employeeId),
+        monthlyCTC: payload.monthlyCTC,
+        code: payload.code,
+        currentValues: payload.currentValues || {},
+        manualAmount: payload.manualAmount ?? null,
+      },
+      { headers: { Authorization: `Bearer ${session?.accessToken}` } },
+    );
+    return data.data;
+  },
+
+  async saveAndFreezeSalaryStructure(
+    employeeId: string,
+    payload: {
+      monthlyCTC: number;
+      freeze?: boolean;
+      components: {
+        code: string;
+        name: string;
+        type: 'EARNING' | 'DEDUCTION';
+        formula?: string | null;
+        monthly: number;
+      }[];
+    },
+  ): Promise<SalaryStructureItem> {
+    const session = getSession();
+    const { data } = await axios.post<{ data: SalaryStructureItem }>(
+      `${API_BASE_URL}/payroll/salary-structures/${employeeId}/save-freeze`,
+      { ...payload, freeze: payload.freeze !== false },
+      { headers: { Authorization: `Bearer ${session?.accessToken}` } },
+    );
+    return data.data;
+  },
+
+  async unfreezeSalaryStructure(structureId: string | number): Promise<SalaryStructureItem> {
+    const session = getSession();
+    const { data } = await axios.post<{ data: SalaryStructureItem }>(
+      `${API_BASE_URL}/payroll/salary-structures/${structureId}/unfreeze`,
+      {},
       { headers: { Authorization: `Bearer ${session?.accessToken}` } },
     );
     return data.data;
@@ -970,7 +1039,7 @@ export const payrollService = {
     return data.data;
   },
 
-  async listPayheads(params: { activeOnly?: boolean } = {}): Promise<SalaryPayhead[]> {
+  async listPayheads(params: { activeOnly?: boolean; teamSalaryOnly?: boolean } = {}): Promise<SalaryPayhead[]> {
     const session = getSession();
     const { data } = await axios.get<{ data: SalaryPayhead[] }>(
       `${API_BASE_URL}/payroll/payheads`,
@@ -987,6 +1056,7 @@ export const payrollService = {
     /** Calculation formula, e.g. "CTC*50%" — blank = fixed-amount line. */
     formula?: string | null;
     isFixedByDefault?: boolean;
+    showOnTeamSalary?: boolean;
     sortOrder?: number;
   }): Promise<SalaryPayhead> {
     const session = getSession();
@@ -1024,6 +1094,7 @@ export const payrollService = {
     description?: string | null;
     formula?: string | null;
     isFixedByDefault?: boolean;
+    showOnTeamSalary?: boolean;
     sortOrder?: number;
     isActive?: boolean;
   }): Promise<SalaryPayhead> {

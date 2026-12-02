@@ -90,6 +90,7 @@ const payheadSchema = z.object({
   // Salary tab evaluates it against the entered CTC. Blank = fixed amount.
   formula: z.string().max(500).optional().nullable(),
   isFixedByDefault: z.boolean().optional().default(false),
+  showOnTeamSalary: z.boolean().optional().default(true),
   sortOrder: z.number().int().optional().default(0),
 });
 
@@ -99,6 +100,7 @@ const updatePayheadSchema = z.object({
   description: z.string().max(255).optional().nullable(),
   formula: z.string().max(500).optional().nullable(),
   isFixedByDefault: z.boolean().optional(),
+  showOnTeamSalary: z.boolean().optional(),
   sortOrder: z.number().int().optional(),
   isActive: z.boolean().optional(),
 });
@@ -265,6 +267,7 @@ router.get(
     try {
       const result = await PayrollService.listPayheads(req.user, {
         activeOnly: req.query.activeOnly === 'true',
+        teamSalaryOnly: req.query.teamSalaryOnly === 'true',
       });
       res.json({ data: result });
     } catch (err) {
@@ -420,6 +423,55 @@ router.post('/payroll/payheads/preview', authenticate, authorize(Role.SUPER_ADMI
 
 router.post('/payroll/salary-calculate', authenticate, authorize(Role.SUPER_ADMIN, Role.HR_ADMIN), validateBody(salaryCalculateSchema), async (req, res, next) => {
   try { res.json({ data: await PayrollService.calculateSalaryStructure(req.user, req.body) }); } catch (err) { next(err); }
+});
+
+const salaryCalculateRowSchema = z.object({
+  employeeId: intId,
+  monthlyCTC: z.coerce.number().min(0).optional().default(0),
+  code: z.string().min(1).max(40),
+  currentValues: z.record(z.string(), z.coerce.number()).optional().default({}),
+  manualAmount: z.coerce.number().min(0).optional().nullable(),
+});
+
+router.post('/payroll/salary-calculate-row', authenticate, authorize(Role.SUPER_ADMIN, Role.HR_ADMIN), validateBody(salaryCalculateRowSchema), async (req, res, next) => {
+  try {
+    res.json({ data: await PayrollService.calculateSalaryRow(req.user, req.body) });
+  } catch (err) {
+    next(err);
+  }
+});
+
+const saveFreezeStructureSchema = z.object({
+  monthlyCTC: z.coerce.number().positive(),
+  freeze: z.boolean().optional().default(true),
+  components: z.array(z.object({
+    code: z.string().min(1).max(40),
+    name: z.string().min(1).max(100),
+    type: z.enum(['EARNING', 'DEDUCTION']),
+    formula: z.string().max(500).optional().nullable(),
+    monthly: z.coerce.number().min(0),
+  })).min(1),
+});
+
+router.post('/payroll/salary-structures/:employeeId/save-freeze', authenticate, authorize(Role.SUPER_ADMIN, Role.HR_ADMIN), validateBody(saveFreezeStructureSchema), async (req, res, next) => {
+  try {
+    const result = await PayrollService.saveAndFreezeSalaryStructure(req.user, {
+      employeeId: req.params.employeeId,
+      ...req.body,
+    });
+    res.json({ data: result });
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.post('/payroll/salary-structures/:id/unfreeze', authenticate, authorize(Role.SUPER_ADMIN, Role.HR_ADMIN), async (req, res, next) => {
+  try {
+    const result = await PayrollService.unfreezeSalaryStructure(req.user, req.params.id);
+    res.json({ data: result });
+  } catch (err) {
+    next(err);
+  }
 });
 
 // Employee document slots (Aadhar, PAN, Address Proof, Bank Details, Other 1/2).

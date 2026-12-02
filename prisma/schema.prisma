@@ -467,6 +467,9 @@ model SalaryStructure {
   revisionOf    Int?
   revisedBy     Int?
   templateId    Int?
+  isFrozen      Boolean  @default(false)
+  frozenAt      DateTime? @db.DateTime(3)
+  frozenBy      Int?
   createdAt     DateTime @default(now()) @db.DateTime(3)
   updatedAt     DateTime @updatedAt @db.DateTime(3)
 
@@ -612,6 +615,7 @@ model PayrollPayhead {
   recurring         Boolean  @default(true)
   prorateAttendance Boolean  @default(false)
   displayOnPayslip  Boolean  @default(true)
+  showOnTeamSalary  Boolean  @default(true)
   minimumAmount     Decimal? @db.Decimal(14, 2)
   maximumAmount     Decimal? @db.Decimal(14, 2)
   effectiveFrom     DateTime @default(now()) @db.Date

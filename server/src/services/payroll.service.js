@@ -47,6 +47,22 @@ function ensurePayrollSchema() {
       await prismaClient.$executeRawUnsafe('ALTER TABLE salary_payheads ADD COLUMN formula TEXT NULL');
       logger.warn('Ensured missing salary_payheads.formula column');
     }
+    if (!(await columnExists('salary_payheads', 'showOnTeamSalary'))) {
+      await prismaClient.$executeRawUnsafe('ALTER TABLE salary_payheads ADD COLUMN showOnTeamSalary TINYINT(1) NOT NULL DEFAULT 1');
+      logger.warn('Ensured missing salary_payheads.showOnTeamSalary column');
+    }
+    if (!(await columnExists('salary_structures', 'isFrozen'))) {
+      await prismaClient.$executeRawUnsafe('ALTER TABLE salary_structures ADD COLUMN isFrozen TINYINT(1) NOT NULL DEFAULT 0');
+      logger.warn('Ensured missing salary_structures.isFrozen column');
+    }
+    if (!(await columnExists('salary_structures', 'frozenAt'))) {
+      await prismaClient.$executeRawUnsafe('ALTER TABLE salary_structures ADD COLUMN frozenAt DATETIME(3) NULL');
+      logger.warn('Ensured missing salary_structures.frozenAt column');
+    }
+    if (!(await columnExists('salary_structures', 'frozenBy'))) {
+      await prismaClient.$executeRawUnsafe('ALTER TABLE salary_structures ADD COLUMN frozenBy INT(11) NULL');
+      logger.warn('Ensured missing salary_structures.frozenBy column');
+    }
     if (!(await columnExists('employee_payroll_profiles', 'esicNumber'))) {
       await prismaClient.$executeRawUnsafe('ALTER TABLE employee_payroll_profiles ADD COLUMN esicNumber VARCHAR(30) NULL');
       logger.warn('Ensured missing employee_payroll_profiles.esicNumber column');
@@ -357,13 +373,18 @@ class PayrollService {
 
   // ---- Salary payheads (the configurable "salary headers") ----
 
-  static async listPayheads(reqUser, { activeOnly = false } = {}) {
+  static async listPayheads(reqUser, { activeOnly = false, teamSalaryOnly = false } = {}) {
     if (!this.canManagePayroll(reqUser)) {
       throw new AppError(AppErrorCodes.FORBIDDEN, 'You do not have permission to manage salary payheads.', 403);
     }
     await ensurePayrollSchema();
     const prismaClient = getPrisma();
-    const where = activeOnly ? { isActive: true } : {};
+    const where = {};
+    if (activeOnly) where.isActive = true;
+    if (teamSalaryOnly) {
+      where.isActive = true;
+      where.showOnTeamSalary = true;
+    }
     const rows = await prismaClient.payrollPayhead.findMany({ where, orderBy: [{ type: 'asc' }, { sortOrder: 'asc' }, { id: 'asc' }] });
     return rows.map((r) => ({
       id: String(r.id),
@@ -375,6 +396,7 @@ class PayrollService {
       // payhead is a fixed-amount line.
       formula: r.formula || '',
       isFixedByDefault: Boolean(r.isFixedByDefault),
+      showOnTeamSalary: r.showOnTeamSalary !== false,
       sortOrder: Number(r.sortOrder) || 0,
       isActive: Boolean(r.isActive),
     }));
@@ -442,6 +464,7 @@ class PayrollService {
         // saved into the salary calculation pipeline.
         formula: formulaText,
         isFixedByDefault: Boolean(data.isFixedByDefault),
+        showOnTeamSalary: data.showOnTeamSalary !== undefined ? Boolean(data.showOnTeamSalary) : true,
         sortOrder,
       },
     });
@@ -450,7 +473,15 @@ class PayrollService {
     // calculations (already-run payrolls keep their frozen snapshots), but
     // the change itself is recorded with who/what/when.
     this.writeConfigAudit(prismaClient, { actorId: reqUser.id, action: 'PAYHEAD_CREATED', afterValue: created });
-    return { id: String(created.id), code, name, type: data.type, description: data.description || '', formula: created.formula || '' };
+    return {
+      id: String(created.id),
+      code,
+      name,
+      type: data.type,
+      description: data.description || '',
+      formula: created.formula || '',
+      showOnTeamSalary: Boolean(created.showOnTeamSalary),
+    };
   }
 
   /**
@@ -510,6 +541,7 @@ class PayrollService {
       update.formula = formulaText;
     }
     if (data.isFixedByDefault !== undefined) update.isFixedByDefault = Boolean(data.isFixedByDefault);
+    if (data.showOnTeamSalary !== undefined) update.showOnTeamSalary = Boolean(data.showOnTeamSalary);
     if (data.sortOrder !== undefined) update.sortOrder = Number(data.sortOrder) || 0;
     // Type cannot change once in use: employee structures already reference
     // the old value and payroll math would silently re-classify amounts.
@@ -517,7 +549,8 @@ class PayrollService {
     if (data.isActive !== undefined) update.isActive = Boolean(data.isActive);
     const before = {
       code: existing.code, name: existing.name, type: existing.type, description: existing.description,
-      formula: existing.formula, isFixedByDefault: existing.isFixedByDefault, sortOrder: existing.sortOrder, isActive: existing.isActive,
+      formula: existing.formula, isFixedByDefault: existing.isFixedByDefault,
+      showOnTeamSalary: existing.showOnTeamSalary, sortOrder: existing.sortOrder, isActive: existing.isActive,
     };
     const updated = await prismaClient.payrollPayhead.update({ where: { id: existing.id }, data: update });
     logger.info('Salary payhead updated', { id, by: reqUser.email });
@@ -531,7 +564,8 @@ class PayrollService {
       beforeValue: before,
       afterValue: {
         code: updated.code, name: updated.name, type: updated.type, description: updated.description,
-        formula: updated.formula, isFixedByDefault: updated.isFixedByDefault, sortOrder: updated.sortOrder, isActive: updated.isActive,
+        formula: updated.formula, isFixedByDefault: updated.isFixedByDefault,
+        showOnTeamSalary: updated.showOnTeamSalary, sortOrder: updated.sortOrder, isActive: updated.isActive,
       },
     });
     return updated;
@@ -1097,10 +1131,305 @@ class PayrollService {
     };
   }
 
+  /**
+   * Calculate a single salary component row on the Team -> Salary tab.
+   * Uses the payhead's configured formula (evaluated with CTC + already-calculated
+   * sibling rows + statutory engine fallback values), or falls back to the
+   * statutory split / manual amount when the payhead has no formula.
+   */
+  static async calculateSalaryRow(reqUser, { employeeId, monthlyCTC = 0, code, currentValues = {}, manualAmount = null }) {
+    if (!this.canManagePayroll(reqUser)) {
+      throw new AppError(AppErrorCodes.FORBIDDEN, 'You do not have permission to calculate salary.', 403);
+    }
+    await ensurePayrollSchema();
+    const prismaClient = getPrisma();
+    const profileId = await this.resolveProfileId(prismaClient, employeeId);
+    if (!profileId) {
+      throw new AppError(AppErrorCodes.NOT_FOUND, 'Employee not found. Payroll requires a login-linked employee profile.', 404);
+    }
+
+    const codeUpper = String(code || '').trim().toUpperCase();
+    if (!codeUpper) {
+      throw new AppError(AppErrorCodes.VALIDATION_ERROR, 'Component code is required.', 400);
+    }
+    const payhead = await prismaClient.payrollPayhead.findUnique({ where: { code: codeUpper } });
+    if (!payhead) {
+      throw new AppError(AppErrorCodes.NOT_FOUND, `Salary component "${codeUpper}" not found.`, 404);
+    }
+
+    const round = (n) => Math.round((Number(n) || 0) * 100) / 100;
+    const ctc = Number(monthlyCTC) > 0 ? round(monthlyCTC) : 0;
+    const rules = readSalaryRulesRow(await this.getSalaryRulesRow(prismaClient));
+    const profile = await prismaClient.employeePayrollProfile.findUnique({ where: { employeeId: profileId } });
+    const esiOverride =
+      profile?.esiOverride || (profile?.esiApplicable === true ? 'ON' : profile?.esiApplicable === false ? 'OFF' : 'AUTO');
+
+    let solved = null;
+    if (ctc > 0) {
+      solved = solveCtcSplit({
+        ctc,
+        basicPct: Number(rules.basicPct) || 0,
+        hraPct: Number(rules.hraPctOfBasic) || 0,
+        pfPct: Number(rules.pfPct) || 0,
+        pfWageCap: Number(rules.pfWageCap) || 25000,
+        esicWageCeiling: Number(rules.esicWageCeiling) || 21000,
+        esicEmployeePct: Number(rules.esicEmployeePct) || 0,
+        esicEmployerPct: Number(rules.esicEmployerPct) || 0,
+        esiOverride,
+        pfOnActualBasic: Boolean(profile?.pfOnActualBasic),
+      });
+    }
+
+    // Build evaluation context: CTC + statutory defaults + already-calculated sibling rows
+    const values = {
+      CTC: ctc,
+      MONTHLY_CTC: ctc,
+      ANNUAL_CTC: round(ctc * 12),
+    };
+    if (solved && solved.valid) {
+      values.GROSS = solved.gross;
+      values.BASIC = solved.basic;
+      values.HRA = solved.hra;
+      values.PF = solved.empPF;
+      values.ESI = solved.empESI;
+      values.PF_ER = solved.emrPF;
+      values.ESI_ER = solved.emrESI;
+    }
+    if (currentValues && typeof currentValues === 'object') {
+      for (const [k, v] of Object.entries(currentValues)) {
+        const num = Number(v);
+        if (Number.isFinite(num)) {
+          values[String(k).toUpperCase()] = num;
+          values[PayrollFormulaEngine.identifierFor(k)] = num;
+        }
+      }
+    }
+
+    const formulaText = payhead.formula ? String(payhead.formula).trim() : '';
+    let monthly = 0;
+
+    if (formulaText) {
+      const missing = PayrollFormulaEngine.dependencies(formulaText).filter((dep) => !(dep in values));
+      if (missing.length > 0) {
+        throw new AppError(
+          AppErrorCodes.VALIDATION_ERROR,
+          `Cannot calculate ${payhead.name}: calculate ${missing.join(', ')} first or enter Annual CTC.`,
+          400
+        );
+      }
+      monthly = round(PayrollFormulaEngine.evaluate(formulaText, values));
+      if (monthly < 0) {
+        throw new AppError(AppErrorCodes.VALIDATION_ERROR, `Component "${payhead.name}" computed a negative amount.`, 400);
+      }
+    } else if (manualAmount !== null && manualAmount !== undefined && manualAmount !== '' && Number(manualAmount) > 0) {
+      monthly = round(Number(manualAmount));
+    } else if (solved && solved.valid) {
+      const isBalancing = ['SPL', 'SA'].includes(codeUpper) || /special allowance/i.test(payhead.name || '');
+      if (codeUpper === 'BASIC') {
+        monthly = solved.basic;
+      } else if (codeUpper === 'HRA') {
+        const basicBase = Number(currentValues?.BASIC) > 0 ? Number(currentValues.BASIC) : solved.basic;
+        monthly = round((basicBase * (Number(rules.hraPctOfBasic) || 30)) / 100);
+      } else if (isBalancing) {
+        // Balancing figure: Gross minus all other already-calculated earnings (or statutory special)
+        const otherEarningsSum = Object.entries(currentValues || {})
+          .filter(([k]) => !['SPL', 'SA', 'GROSS', 'CTC', 'PF', 'EPF', 'EPF@25K', 'PF_ER', 'ESI', 'ESIC', 'ESI_EMP', 'ESI_ER', 'PT', 'TDS'].includes(String(k).toUpperCase()))
+          .reduce((acc, [, v]) => acc + (Number(v) || 0), 0);
+        monthly = otherEarningsSum > 0 ? round(Math.max(0, solved.gross - otherEarningsSum)) : solved.special;
+      } else if (['PF', 'EPF', 'EPF@25K'].includes(codeUpper) || /^provident fund/i.test(payhead.name || '')) {
+        monthly = /employer/i.test(payhead.name || '') || codeUpper === 'PF_ER' ? solved.emrPF : solved.empPF;
+      } else if (codeUpper === 'PF_ER') {
+        monthly = solved.emrPF;
+      } else if (['ESI', 'ESIC', 'ESI_EMP'].includes(codeUpper) || /^esi/i.test(payhead.name || '')) {
+        monthly = /employer/i.test(payhead.name || '') || codeUpper === 'ESI_ER' ? solved.emrESI : solved.empESI;
+      } else if (codeUpper === 'ESI_ER') {
+        monthly = solved.emrESI;
+      } else if (codeUpper === 'PT') {
+        monthly = round(Number(rules.professionTax) || 0);
+      } else {
+        monthly = round(Number(manualAmount) || 0);
+      }
+    } else {
+      monthly = round(Number(manualAmount) || 0);
+    }
+
+    return {
+      code: payhead.code,
+      name: payhead.name,
+      type: payhead.type,
+      formula: formulaText,
+      monthly,
+      annual: round(monthly * 12),
+    };
+  }
+
+  /**
+   * Save the HR-selected and calculated salary components for an employee
+   * and freeze the structure so further edits require explicit unfreezing.
+   */
+  static async saveAndFreezeSalaryStructure(reqUser, { employeeId, monthlyCTC, components = [], freeze = true }) {
+    if (!this.canManagePayroll(reqUser)) {
+      throw new AppError(AppErrorCodes.FORBIDDEN, 'You do not have permission to save salary structures.', 403);
+    }
+    await ensurePayrollSchema();
+    const prismaClient = getPrisma();
+    const profileId = await this.resolveProfileId(prismaClient, employeeId);
+    if (!profileId) {
+      throw new AppError(AppErrorCodes.NOT_FOUND, 'Employee not found. Payroll requires a login-linked employee profile.', 404);
+    }
+
+    const round = (n) => Math.round((Number(n) || 0) * 100) / 100;
+    const validComponents = (components || []).filter((c) => c && c.code && c.name);
+    if (!validComponents.length) {
+      throw new AppError(AppErrorCodes.VALIDATION_ERROR, 'Select and calculate at least one salary component before saving.', 400);
+    }
+    const earnings = validComponents.filter((c) => c.type === 'EARNING');
+    if (!earnings.length) {
+      throw new AppError(AppErrorCodes.VALIDATION_ERROR, 'At least one earning component is required.', 400);
+    }
+
+    const computedCtc = round(Number(monthlyCTC) || 0);
+    if (computedCtc <= 0) {
+      throw new AppError(AppErrorCodes.VALIDATION_ERROR, 'Monthly CTC must be greater than zero.', 400);
+    }
+
+    const openStructure = await this.findOpenSalaryStructure(prismaClient, profileId);
+    if (openStructure && openStructure.isFrozen) {
+      throw new AppError(
+        AppErrorCodes.CONFLICT,
+        'Salary structure is currently frozen. Click Enable Modification before saving changes.',
+        409
+      );
+    }
+
+    const structureComponentsForWrite = validComponents.map((c, i) => ({
+      name: String(c.name).trim(),
+      description: String(c.code).trim().toUpperCase(),
+      type: c.type === 'DEDUCTION' ? 'DEDUCTION' : 'EARNING',
+      calculationType: 'FIXED',
+      amount: round(Number(c.monthly) || 0),
+      percentage: null,
+      formula: c.formula ? String(c.formula).trim() : null,
+      payheadCode: String(c.code).trim().toUpperCase(),
+      sortOrder: i,
+      isActive: true,
+    }));
+
+    const freezeData = freeze
+      ? { isFrozen: true, frozenAt: new Date(), frozenBy: reqUser.id ? Number(reqUser.id) : null }
+      : { isFrozen: false, frozenAt: null, frozenBy: null };
+
+    let saved;
+    if (openStructure) {
+      saved = await prismaClient.salaryStructure.update({
+        where: { id: openStructure.id },
+        data: {
+          monthlyCTC: computedCtc,
+          effectiveFrom: new Date(),
+          ...freezeData,
+          components: {
+            deleteMany: {},
+            create: structureComponentsForWrite,
+          },
+        },
+        include: {
+          components: { where: { isActive: true }, orderBy: { sortOrder: 'asc' } },
+        },
+      });
+    } else {
+      saved = await prismaClient.salaryStructure.create({
+        data: {
+          employeeId: profileId,
+          monthlyCTC: computedCtc,
+          currency: 'INR',
+          isActive: true,
+          effectiveFrom: new Date(),
+          effectiveTo: null,
+          ...freezeData,
+          components: {
+            create: structureComponentsForWrite,
+          },
+        },
+        include: {
+          components: { where: { isActive: true }, orderBy: { sortOrder: 'asc' } },
+        },
+      });
+    }
+
+    logger.info(`Salary structure ${saved.id} saved${freeze ? ' and frozen' : ''} by ${reqUser.email}`);
+    this.writeConfigAudit(prismaClient, {
+      actorId: reqUser.id,
+      action: freeze ? 'SALARY_STRUCTURE_FROZEN' : 'SALARY_STRUCTURE_SAVED',
+      afterValue: { structureId: saved.id, employeeId: profileId, monthlyCTC: computedCtc, isFrozen: saved.isFrozen },
+    });
+
+    return {
+      id: saved.id,
+      employeeId: saved.employeeId,
+      monthlyCTC: saved.monthlyCTC,
+      currency: saved.currency,
+      isActive: saved.isActive,
+      isFrozen: Boolean(saved.isFrozen),
+      frozenAt: saved.frozenAt,
+      frozenBy: saved.frozenBy,
+      effectiveFrom: saved.effectiveFrom,
+      effectiveTo: saved.effectiveTo,
+      createdAt: saved.createdAt,
+      components: saved.components,
+    };
+  }
+
+  /**
+   * Unfreeze a frozen salary structure so HR can modify it again.
+   */
+  static async unfreezeSalaryStructure(reqUser, structureId) {
+    if (!this.canManagePayroll(reqUser)) {
+      throw new AppError(AppErrorCodes.FORBIDDEN, 'You do not have permission to modify salary structures.', 403);
+    }
+    await ensurePayrollSchema();
+    const prismaClient = getPrisma();
+    const existing = await prismaClient.salaryStructure.findUnique({ where: { id: Number(structureId) } });
+    if (!existing) {
+      throw new AppError(PayrollErrorCodes.SALARY_STRUCTURE_NOT_FOUND, 'Salary structure not found.', 404);
+    }
+
+    const updated = await prismaClient.salaryStructure.update({
+      where: { id: existing.id },
+      data: { isFrozen: false, frozenAt: null, frozenBy: null },
+      include: {
+        components: { where: { isActive: true }, orderBy: { sortOrder: 'asc' } },
+      },
+    });
+
+    logger.info(`Salary structure ${updated.id} unfrozen for modification by ${reqUser.email}`);
+    this.writeConfigAudit(prismaClient, {
+      actorId: reqUser.id,
+      action: 'SALARY_STRUCTURE_UNFROZEN',
+      beforeValue: { structureId: existing.id, isFrozen: existing.isFrozen },
+      afterValue: { structureId: updated.id, isFrozen: false },
+    });
+
+    return {
+      id: updated.id,
+      employeeId: updated.employeeId,
+      monthlyCTC: updated.monthlyCTC,
+      currency: updated.currency,
+      isActive: updated.isActive,
+      isFrozen: Boolean(updated.isFrozen),
+      frozenAt: updated.frozenAt,
+      frozenBy: updated.frozenBy,
+      effectiveFrom: updated.effectiveFrom,
+      effectiveTo: updated.effectiveTo,
+      createdAt: updated.createdAt,
+      components: updated.components,
+    };
+  }
+
   static async updateSalaryStructure(reqUser, structureId, data) {
     if (!this.canManagePayroll(reqUser)) {
       throw new AppError(AppErrorCodes.FORBIDDEN, 'You do not have permission to manage salary structures.', 403);
     }
+    await ensurePayrollSchema();
 
     const existing = await getPrisma().salaryStructure.findUnique({
       where: { id: Number(structureId) },
@@ -1133,6 +1462,9 @@ class PayrollService {
       monthlyCTC: structure.monthlyCTC,
       currency: structure.currency,
       isActive: structure.isActive,
+      isFrozen: Boolean(structure.isFrozen),
+      frozenAt: structure.frozenAt,
+      frozenBy: structure.frozenBy,
       effectiveFrom: structure.effectiveFrom,
       effectiveTo: structure.effectiveTo,
       createdAt: structure.createdAt,
@@ -1144,8 +1476,11 @@ class PayrollService {
     if (!this.canManagePayroll(reqUser)) {
       throw new AppError(AppErrorCodes.FORBIDDEN, 'You do not have permission to view salary structures.', 403);
     }
+    await ensurePayrollSchema();
+    const prismaClient = getPrisma();
+    const profileId = (await this.resolveProfileId(prismaClient, employeeId)) || Number(employeeId);
 
-    const structure = await this.findOpenSalaryStructure(getPrisma(), employeeId, {
+    const structure = await this.findOpenSalaryStructure(prismaClient, profileId, {
       include: { components: { where: { isActive: true }, orderBy: { sortOrder: 'asc' } } },
     });
 
@@ -1159,6 +1494,9 @@ class PayrollService {
       monthlyCTC: structure.monthlyCTC,
       currency: structure.currency,
       isActive: structure.isActive,
+      isFrozen: Boolean(structure.isFrozen),
+      frozenAt: structure.frozenAt,
+      frozenBy: structure.frozenBy,
       effectiveFrom: structure.effectiveFrom,
       effectiveTo: structure.effectiveTo,
       createdAt: structure.createdAt,
