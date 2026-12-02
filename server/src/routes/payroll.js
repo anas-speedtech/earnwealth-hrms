@@ -774,6 +774,128 @@ function sendPdfResponse(res, buffer, filename) {
 }
 
 router.get(
+  '/payroll/employees/:employeeId/fnf-preview',
+  authenticate,
+  authorize(Role.SUPER_ADMIN, Role.HR_ADMIN),
+  async (req, res, next) => {
+    try {
+      const result = await PayrollService.getFnfPreview(req.user, req.params.employeeId, req.query.lastWorkingDate);
+      res.json({ data: result });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+router.post(
+  '/payroll/employees/:employeeId/offboard',
+  authenticate,
+  authorize(Role.SUPER_ADMIN, Role.HR_ADMIN),
+  validateBody(z.object({
+    lastWorkingDate: z.string().min(1),
+    reason: z.string().max(500).optional().default(''),
+    notes: z.string().max(1000).optional().default(''),
+  })),
+  async (req, res, next) => {
+    try {
+      const result = await PayrollService.offboardEmployee(req.user, req.params.employeeId, req.body);
+      res.json({ data: result });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+router.get(
+  '/payroll/bank-transfer-export',
+  authenticate,
+  authorize(Role.SUPER_ADMIN, Role.HR_ADMIN),
+  async (req, res, next) => {
+    try {
+      const { csv, filename } = await PayrollService.exportBankTransferSheet(req.user, {
+        month: req.query.month,
+        year: req.query.year,
+      });
+      res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+      res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+      res.send(csv);
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+router.get(
+  '/payroll/pf-ecr-export',
+  authenticate,
+  authorize(Role.SUPER_ADMIN, Role.HR_ADMIN),
+  async (req, res, next) => {
+    try {
+      const { csv, filename } = await PayrollService.exportPfEcr(req.user, {
+        month: req.query.month,
+        year: req.query.year,
+      });
+      res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+      res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+      res.send(csv);
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+router.get(
+  '/payroll/esic-challan-export',
+  authenticate,
+  authorize(Role.SUPER_ADMIN, Role.HR_ADMIN),
+  async (req, res, next) => {
+    try {
+      const { csv, filename } = await PayrollService.exportEsicChallan(req.user, {
+        month: req.query.month,
+        year: req.query.year,
+      });
+      res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+      res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+      res.send(csv);
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+router.get(
+  '/payroll/payslips',
+  authenticate,
+  authorize(Role.SUPER_ADMIN, Role.HR_ADMIN),
+  async (req, res, next) => {
+    try {
+      const result = await PayrollService.listPayslips(req.user, {
+        month: req.query.month ? Number(req.query.month) : undefined,
+        year: req.query.year ? Number(req.query.year) : undefined,
+      });
+      res.json({ data: result });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+router.post(
+  '/payroll/payslips/bulk-generate',
+  authenticate,
+  authorize(Role.SUPER_ADMIN, Role.HR_ADMIN),
+  validateBody(z.object({ month: z.coerce.number().int().min(1).max(12), year: z.coerce.number().int().min(2000).max(2100) })),
+  async (req, res, next) => {
+    try {
+      const result = await PayrollService.bulkGeneratePayslipsByPeriod(req.user, req.body);
+      res.json({ data: result });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+router.get(
   '/payroll/payslips/:id/pdf',
   authenticate,
   authorize(Role.SUPER_ADMIN, Role.HR_ADMIN, Role.EMPLOYEE),

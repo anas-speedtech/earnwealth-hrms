@@ -70,6 +70,11 @@ export default function LeaveConfigPage() {
 
   const [populateYear, setPopulateYear] = useState(String(new Date().getFullYear()));
   const [populateBusy, setPopulateBusy] = useState(false);
+  const [accrualBusy, setAccrualBusy] = useState(false);
+  const [carryFromYear, setCarryFromYear] = useState(String(new Date().getFullYear() - 1));
+  const [carryToYear, setCarryToYear] = useState(String(new Date().getFullYear()));
+  const [carryCap, setCarryCap] = useState('15');
+  const [carryBusy, setCarryBusy] = useState(false);
 
   const displayName =
     user?.profile?.firstName && user?.profile?.lastName
@@ -200,6 +205,36 @@ export default function LeaveConfigPage() {
     }
   };
 
+  const runMonthlyAccrual = async () => {
+    setAccrualBusy(true);
+    try {
+      await leaveService.processMonthlyAccrual();
+      toast.success('Monthly leave accrual processed.');
+    } catch (err: unknown) {
+      const message =
+        (err as { response?: { data?: { error?: { message?: string } } } })?.response?.data?.error
+          ?.message || 'Monthly accrual failed.';
+      toast.error(message);
+    } finally {
+      setAccrualBusy(false);
+    }
+  };
+
+  const runCarryForward = async () => {
+    setCarryBusy(true);
+    try {
+      const res = await leaveService.runCarryForward(Number(carryFromYear), Number(carryToYear), Number(carryCap));
+      toast.success(`Carried forward ${res.totalDaysCarried} day(s) across ${res.recordsUpdated} balance record(s).`);
+    } catch (err: unknown) {
+      const message =
+        (err as { response?: { data?: { error?: { message?: string } } } })?.response?.data?.error
+          ?.message || 'Year-end carry-forward failed.';
+      toast.error(message);
+    } finally {
+      setCarryBusy(false);
+    }
+  };
+
   return (
     <DashboardShell role="SUPER_ADMIN" userName={displayName} userEmail={user?.email || ''} onLogout={logout}>
       <Header title="Leave Configuration" subtitle="Annual leave policy, organisation-wide" />
@@ -228,6 +263,50 @@ export default function LeaveConfigPage() {
               />
               <Button size="sm" onClick={runPopulate} disabled={populateBusy || !canManage} isLoading={populateBusy}>
                 {populateBusy ? 'Populating…' : 'Populate'}
+              </Button>
+              <Button size="sm" variant="secondary" onClick={runMonthlyAccrual} disabled={accrualBusy || !canManage} isLoading={accrualBusy}>
+                {accrualBusy ? 'Running…' : 'Run Monthly Accrual'}
+              </Button>
+            </div>
+          </div>
+
+          <div className="mt-4 flex flex-wrap items-center justify-between gap-4 border-t border-slate-100 pt-4">
+            <div>
+              <h4 className="text-[13px] font-semibold text-slate-800">Year-End Carry-Forward</h4>
+              <p className="text-xs text-slate-400">
+                Rolls unused paid leave from the previous year into the new year (capped per leave type).
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <input
+                type="number"
+                value={carryFromYear}
+                onChange={(e) => setCarryFromYear(e.target.value)}
+                aria-label="From year"
+                title="From year"
+                className="h-9 w-20 rounded-lg border border-slate-200 bg-white px-2.5 text-[13px] text-slate-700"
+              />
+              <span className="text-xs text-slate-400">→</span>
+              <input
+                type="number"
+                value={carryToYear}
+                onChange={(e) => setCarryToYear(e.target.value)}
+                aria-label="To year"
+                title="To year"
+                className="h-9 w-20 rounded-lg border border-slate-200 bg-white px-2.5 text-[13px] text-slate-700"
+              />
+              <input
+                type="number"
+                min={0}
+                value={carryCap}
+                onChange={(e) => setCarryCap(e.target.value)}
+                aria-label="Max carry-forward days"
+                title="Max carry-forward days"
+                className="h-9 w-20 rounded-lg border border-slate-200 bg-white px-2.5 text-[13px] text-slate-700"
+              />
+              <span className="text-xs text-slate-400">days cap</span>
+              <Button size="sm" variant="secondary" onClick={runCarryForward} disabled={carryBusy || !canManage} isLoading={carryBusy}>
+                {carryBusy ? 'Rolling over…' : 'Carry Forward'}
               </Button>
             </div>
           </div>

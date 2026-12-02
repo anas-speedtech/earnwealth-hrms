@@ -94,10 +94,13 @@ class CompOffService {
       throw new AppError(AppErrorCodes.FORBIDDEN, 'You cannot update the comp-off policy.', 403);
     }
     const prismaClient = getPrisma();
-    const { expiryMonths, minWorkedHours, maxDaysPerMonth } = data;
+    const current = await CompOffService.getPolicy(user);
+    const expiryMonths = data.expiryMonths ?? data.creditExpiryMonths ?? current.expiryMonths ?? 3;
+    const minWorkedHours = data.minWorkedHours ?? data.minWorkingMinutes ?? current.minWorkedHours ?? 4;
+    const maxDaysPerMonth = data.maxDaysPerMonth ?? data.maxCreditsPerMonth ?? current.maxDaysPerMonth ?? 2;
     await prismaClient.$executeRawUnsafe(
       'UPDATE comp_off_policy SET expiryMonths = ?, minWorkedHours = ?, maxDaysPerMonth = ?, updatedAt = NOW() WHERE isActive = 1 LIMIT 1',
-      expiryMonths ?? 3, minWorkedHours ?? 4, maxDaysPerMonth ?? 2
+      expiryMonths, minWorkedHours, maxDaysPerMonth
     );
     logger.info('Comp-off policy updated', { by: user.id });
     await prismaClient.auditLog.create({

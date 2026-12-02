@@ -14,6 +14,7 @@ const EMPTY: PersonalProfile = {
   emergencyContact: '',
   personalEmail: '',
   anniversaryDate: '',
+  gender: '',
 };
 
 export default function EmployeeProfilePage() {
@@ -188,6 +189,19 @@ export default function EmployeeProfilePage() {
               onChange={(e) => update('dateOfBirth', e.target.value)}
               disabled={!canEditPersonal}
             />
+            <div>
+              <label className="mb-1.5 block text-[12px] font-medium text-slate-600">Gender</label>
+              <select
+                value={personal.gender || ''}
+                onChange={(e) => update('gender', e.target.value)}
+                disabled={!canEditPersonal}
+                className="w-full rounded-lg border border-slate-200 bg-white px-3.5 py-2 text-[13px] text-slate-900 shadow-sm outline-none focus:border-cyan-500 focus:ring-4 focus:ring-cyan-500/10 disabled:bg-slate-50 disabled:text-slate-500"
+              >
+                <option value="">Not set</option>
+                <option value="MALE">Male</option>
+                <option value="FEMALE">Female</option>
+              </select>
+            </div>
             <Input
               label="Anniversary Date"
               type="date"

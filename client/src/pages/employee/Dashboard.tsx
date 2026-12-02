@@ -205,7 +205,7 @@ function SummaryTile({
                 to={to}
                 className="inline-flex items-center gap-1 rounded-lg bg-slate-900 px-3 py-1.5 text-[12px] font-semibold text-white transition hover:bg-slate-700"
               >
-                <CheckCircle2 className="h-3.5 w-3.5" /> {actionLabel}
+                <CheckCircle2 className="h-3.5 w-3.5" /> {onAction ? 'View All' : actionLabel}
               </Link>
             )}
             {actionLabel && onAction && (

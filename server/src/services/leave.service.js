@@ -3,6 +3,7 @@ const { PrismaClient } = require('@prisma/client');
 const { AppError, AppErrorCodes } = require('../errors/AppError');
 const { Role } = require('../types/index');
 const { moduleLogger } = require('../utils/logger');
+const { NotificationService } = require('./notification.service');
 const logger = moduleLogger('services.leave.service');
 const {
   getTodayIST,
@@ -605,6 +606,13 @@ class LeaveService {
     });
 
     logger.info('Leave reviewed', { leaveId: id, decision: nextStatus, by: reqUser.id });
+    void NotificationService.notifyEmployee({
+      employeeId: record.employeeId,
+      title: `Leave Request ${nextStatus === 'APPROVED' ? 'Approved' : 'Rejected'}`,
+      message: `Your leave request (${String(record.startDate).slice(0, 10)} to ${String(record.endDate).slice(0, 10)}) was ${nextStatus.toLowerCase()}.${note ? ` Note: ${note}` : ''}`,
+      type: 'LEAVE',
+      link: '/employee/leaves',
+    });
     return LeaveService.getRequestById(reqUser, id);
   }
 
@@ -695,6 +703,76 @@ class LeaveService {
       id
     );
     return rows[0];
+  }
+
+  static async deleteLeaveType(reqUser, id) {
+    const prismaClient = getPrisma();
+    const existing = await prismaClient.$queryRawUnsafe(
+      'SELECT id, name FROM leave_types WHERE id = ? LIMIT 1',
+      id
+    );
+    if (!existing.length) {
+      throw new AppError(AppErrorCodes.NOT_FOUND, 'Leave type not found.', 404);
+    }
+    // Soft-deactivate so existing leave balances & historical requests stay intact.
+    await prismaClient.$executeRawUnsafe(
+      'UPDATE leave_types SET isActive = 0, updatedAt = NOW() WHERE id = ?',
+      id
+    );
+    logger.info('Leave type deactivated', { leaveTypeId: id, name: existing[0].name, by: reqUser.id });
+    return { id: String(id), isActive: false };
+  }
+
+  /**
+   * Year-End Carry-Forward: rolls unused paid leave from `fromYear` into
+   * `toYear`, capped at `maxCarryForward` days per leave type.
+   */
+  static async runYearEndCarryForward(reqUser, { fromYear, toYear, maxCarryForward = 15 }) {
+    if (!canAccessAll(reqUser)) {
+      throw new AppError(AppErrorCodes.FORBIDDEN, 'You do not have permission to run year-end carry-forward.', 403);
+    }
+    const fy = Number(fromYear);
+    const ty = Number(toYear);
+    const cap = Math.max(0, Number(maxCarryForward) || 0);
+    if (!fy || !ty || ty <= fy) {
+      throw new AppError(AppErrorCodes.VALIDATION_ERROR, 'Valid fromYear and toYear (toYear > fromYear) are required.', 400);
+    }
+    const prismaClient = getPrisma();
+    const prevRows = await prismaClient.$queryRawUnsafe(
+      `SELECT lb.employeeId, lb.leaveTypeId, lb.availableBalance
+       FROM leave_balances lb
+       JOIN leave_types lt ON lt.id = lb.leaveTypeId
+       WHERE lb.year = ? AND lb.availableBalance > 0 AND lt.isActive = 1 AND lt.classification = 'PAID'`,
+      fy
+    );
+    let updatedCount = 0;
+    let totalDaysCarried = 0;
+    for (const row of prevRows || []) {
+      const carry = Math.min(Number(row.availableBalance) || 0, cap);
+      if (carry <= 0) continue;
+      const existingNext = await prismaClient.$queryRawUnsafe(
+        'SELECT id FROM leave_balances WHERE employeeId = ? AND leaveTypeId = ? AND year = ? LIMIT 1',
+        row.employeeId, row.leaveTypeId, ty
+      );
+      if (existingNext && existingNext.length) {
+        await prismaClient.$executeRawUnsafe(
+          `UPDATE leave_balances
+           SET openingBalance = openingBalance + ?, availableBalance = availableBalance + ?, updatedAt = NOW()
+           WHERE id = ?`,
+          carry, carry, existingNext[0].id
+        );
+      } else {
+        await prismaClient.$executeRawUnsafe(
+          `INSERT INTO leave_balances (employeeId, leaveTypeId, year, openingBalance, usedBalance, reservedBalance, availableBalance, createdAt, updatedAt)
+           VALUES (?, ?, ?, ?, 0, 0, ?, NOW(), NOW())`,
+          row.employeeId, row.leaveTypeId, ty, carry, carry
+        );
+      }
+      updatedCount += 1;
+      totalDaysCarried += carry;
+    }
+    logger.info('Year-end carry-forward completed', { fromYear: fy, toYear: ty, cap, updatedCount, totalDaysCarried, by: reqUser.id });
+    return { fromYear: fy, toYear: ty, maxCarryForward: cap, recordsUpdated: updatedCount, totalDaysCarried };
   }
 
   // ---- Route-facing aliases ----

@@ -98,7 +98,7 @@ const personalProfileSchema = z.object({
   anniversaryDate: optionalDay,
   // Simplify-PT: gender entered once in Personal Information now drives the
   // PT statutory category (male/female slabs). HR-entered, never inferred.
-  gender: z.enum(['MALE', 'FEMALE']).optional().nullable(),
+  gender: z.union([z.literal(''), z.enum(['MALE', 'FEMALE'])]).optional().nullable(),
 });
 
 // ---- Payout Details (earnings/deduction structure + bank, change-tracked) ----

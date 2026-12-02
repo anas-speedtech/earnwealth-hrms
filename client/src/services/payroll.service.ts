@@ -1,4 +1,6 @@
-import axios from 'axios';
+// Use the shared Axios instance so every payroll request automatically gets
+// fresh Authorization headers and 401 refresh-token retry.
+import { api as axios } from './api';
 import toast from 'react-hot-toast';
 import { API_BASE_URL } from '../utils/constants';
 
@@ -104,6 +106,8 @@ export interface PayslipItem {
   id: string;
   payrollRecordId: string;
   employeeId: string;
+  employeeCode?: string;
+  employeeName?: string;
   month: number;
   year: number;
   pdfPath: string | null;
@@ -1004,6 +1008,68 @@ export const payrollService = {
       toast.error(message);
       throw new Error(message);
     });
+  },
+
+  async listPayslips(params: { month?: number; year?: number } = {}): Promise<PayslipItem[]> {
+    const { data } = await axios.get<{ data: PayslipItem[] }>(`${API_BASE_URL}/payroll/payslips`, { params });
+    return data.data;
+  },
+
+  async bulkGeneratePayslips(month: number, year: number): Promise<{ month: number; year: number; totalEligible: number; generated: number; skipped: number; errors: { payrollRecordId: number; message: string }[] }> {
+    const { data } = await axios.post<{ data: { month: number; year: number; totalEligible: number; generated: number; skipped: number; errors: { payrollRecordId: number; message: string }[] } }>(
+      `${API_BASE_URL}/payroll/payslips/bulk-generate`,
+      { month, year }
+    );
+    return data.data;
+  },
+
+  async downloadCsvExport(endpoint: string, params: { month: number; year: number }, fallbackFilename: string): Promise<void> {
+    const response = await axios.get(`${API_BASE_URL}${endpoint}`, { params, responseType: 'blob' });
+    const blob = new Blob([response.data], { type: 'text/csv;charset=utf-8' });
+    const url = window.URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = fallbackFilename;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    window.URL.revokeObjectURL(url);
+  },
+
+  async downloadBankTransferSheet(month: number, year: number): Promise<void> {
+    return this.downloadCsvExport('/payroll/bank-transfer-export', { month, year }, `Bank-Transfer-${year}-${String(month).padStart(2, '0')}.csv`);
+  },
+
+  async downloadPfEcr(month: number, year: number): Promise<void> {
+    return this.downloadCsvExport('/payroll/pf-ecr-export', { month, year }, `PF-ECR-${year}-${String(month).padStart(2, '0')}.csv`);
+  },
+
+  async downloadEsicChallan(month: number, year: number): Promise<void> {
+    return this.downloadCsvExport('/payroll/esic-challan-export', { month, year }, `ESIC-Challan-${year}-${String(month).padStart(2, '0')}.csv`);
+  },
+
+  async getFnfPreview(employeeId: string, lastWorkingDate: string): Promise<{
+    employeeId: string;
+    lastWorkingDate: string;
+    monthlyCTC: number;
+    monthlyGross: number;
+    daysInMonth: number;
+    proRataDays: number;
+    proRataSalary: number;
+    unusedPaidLeaveDays: number;
+    leaveEncashment: number;
+    outstandingLoans: number;
+    netFnfPayable: number;
+  }> {
+    const { data } = await axios.get(`${API_BASE_URL}/payroll/employees/${employeeId}/fnf-preview`, {
+      params: { lastWorkingDate },
+    });
+    return data.data;
+  },
+
+  async offboardEmployee(employeeId: string, payload: { lastWorkingDate: string; reason?: string; notes?: string }): Promise<{ status: string }> {
+    const { data } = await axios.post(`${API_BASE_URL}/payroll/employees/${employeeId}/offboard`, payload);
+    return data.data;
   },
 
   // ---- Salary Payheads ("salary headers") ----

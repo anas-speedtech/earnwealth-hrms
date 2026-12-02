@@ -8,7 +8,7 @@ import api from './api';
 
 export interface CompOffPolicy {
   expiryMonths: number;
-  minWorkingMinutes: number;
+  minWorkedHours: number;
   maxDaysPerMonth: number;
   isActive: boolean;
 }
@@ -90,8 +90,8 @@ export interface CompOffActionResult {
 }
 
 export interface CompOffPolicyUpdate {
-  creditExpiryMonths?: number;
-  minWorkingMinutes?: number;
+  expiryMonths?: number;
+  minWorkedHours?: number;
   maxDaysPerMonth?: number;
 }
 

@@ -112,6 +112,7 @@ export interface PersonalProfileData {
   emergencyContact: string;
   personalEmail: string;
   anniversaryDate: string;
+  gender: '' | 'MALE' | 'FEMALE';
 }
 
 export interface PayoutHistoryEntry {
@@ -325,7 +326,7 @@ export const organizationService = {
   async getPersonalProfile(employeeId: string): Promise<PersonalProfileData> {
     const { data } = await api.get<PersonalProfileData | null>(`/employees/${employeeId}/personal-profile`);
     return (
-      data || { address: '', dateOfBirth: '', emergencyContact: '', personalEmail: '', anniversaryDate: '' }
+      data || { address: '', dateOfBirth: '', emergencyContact: '', personalEmail: '', anniversaryDate: '', gender: '' }
     );
   },
 

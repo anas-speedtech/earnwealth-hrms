@@ -1,4 +1,4 @@
-﻿const express = require('express');
+const express = require('express');
 const cors = require('cors');
 const { corsOptions } = require('./config/cors');
 const { env } = require('./config/env');
@@ -19,6 +19,7 @@ const compOffRoutes = require('./routes/compoff');
 const userRoutes = require('./routes/users');
 const holidayRoutes = require('./routes/holidays');
 const roleAccessRoutes = require('./routes/role-access');
+const notificationRoutes = require('./routes/notifications');
 const errorHandler = require('./middleware/errorHandler');
 
 const app = express();
@@ -56,6 +57,7 @@ app.use('/api', compOffRoutes);
 app.use('/api', userRoutes);
 app.use('/api', holidayRoutes);
 app.use('/api', roleAccessRoutes);
+app.use('/api', notificationRoutes);
 
 // Global error handler (must be last)
 app.use(errorHandler);

@@ -252,6 +252,16 @@ router.put('/leave-types/:id', authenticate, authorize(Role.SUPER_ADMIN, Role.HR
   }
 });
 
+// Deactivate (soft-delete) leave type
+router.delete('/leave-types/:id', authenticate, authorize(Role.SUPER_ADMIN, Role.HR_ADMIN), async (req, res, next) => {
+  try {
+    const result = await LeaveService.deleteLeaveType(req.user, req.params.id);
+    res.json(result);
+  } catch (err) {
+    next(err);
+  }
+});
+
 // ============ BALANCE MANAGEMENT ============
 
 // Initialise balances for a single employee (optional year)
@@ -283,6 +293,17 @@ router.post('/leaves/accrual/monthly', authenticate, authorize(Role.SUPER_ADMIN,
     const year = req.body?.year ? Number(req.body.year) : undefined;
     const month = req.body?.month ? Number(req.body.month) : undefined;
     const result = await LeaveService.processMonthlyAccrual(req.user, year, month);
+    res.json(result);
+  } catch (err) {
+    next(err);
+  }
+});
+
+// Year-end carry-forward
+router.post('/leaves/carry-forward', authenticate, authorize(Role.SUPER_ADMIN, Role.HR_ADMIN), async (req, res, next) => {
+  try {
+    const { fromYear, toYear, maxCarryForward } = req.body || {};
+    const result = await LeaveService.runYearEndCarryForward(req.user, { fromYear, toYear, maxCarryForward });
     res.json(result);
   } catch (err) {
     next(err);

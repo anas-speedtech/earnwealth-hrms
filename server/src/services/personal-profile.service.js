@@ -174,8 +174,8 @@ class PersonalProfileService {
 
     // Sync gender to the PT profile (employee_payroll_profiles.gender) — the
     // field the PT slab engine resolves the statutory category from. Best
-    // effort: a missing profile row just means this employee has no PT
-    // profile yet; the upsert below creates one only when needed.
+    // effort: upsert the row if it does not exist yet so payroll immediately
+    // picks up Gender from Personal Details.
     try {
       const empRows = await prismaClient.$queryRawUnsafe(
         'SELECT userId FROM employees WHERE employeeCode = ? LIMIT 1',
@@ -189,11 +189,28 @@ class PersonalProfileService {
         )
         : [];
       if (profRows && profRows.length) {
-        await prismaClient.$queryRawUnsafe(
-          'UPDATE employee_payroll_profiles SET gender = ? WHERE id = ?',
-          gender,
-          Number(profRows[0].id)
+        const profileId = Number(profRows[0].id);
+        const existingPayrollProfile = await prismaClient.$queryRawUnsafe(
+          'SELECT id FROM employee_payroll_profiles WHERE employeeId = ? LIMIT 1',
+          profileId
         );
+        if (existingPayrollProfile && existingPayrollProfile.length) {
+          await prismaClient.$queryRawUnsafe(
+            'UPDATE employee_payroll_profiles SET gender = ?, ptCategory = ? WHERE employeeId = ?',
+            gender,
+            gender,
+            profileId
+          );
+        } else if (gender) {
+          await prismaClient.$queryRawUnsafe(
+            `INSERT INTO employee_payroll_profiles
+               (employeeId, stateCode, gender, ptCategory, ptApplicable, createdAt, updatedAt)
+             VALUES (?, 'MH', ?, ?, 1, NOW(3), NOW(3))`,
+            profileId,
+            gender,
+            gender
+          );
+        }
         logger.info('PT profile gender synced', { employeeCode, gender });
       }
     } catch (err) {

@@ -127,7 +127,7 @@ export default function EmployeePayslipsPage() {
   );
 
   const DownloadButton = ({ payslip }: { payslip: PayslipItem }) => {
-    const isApproved = payslip.payroll?.status === 'APPROVED';
+    const isApproved = ['APPROVED', 'LOCKED', 'PAID'].includes(payslip.payroll?.status || '');
     const isDownloading = downloadingId === payslip.id;
 
     // The current month's payroll is still in progress, so its payslip is

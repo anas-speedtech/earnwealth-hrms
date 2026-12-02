@@ -10,8 +10,8 @@ export default function SuperAdminPoliciesPage() {
   const [policy, setPolicy] = useState<CompOffPolicy | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [creditExpiryMonths, setCreditExpiryMonths] = useState('3');
-  const [minWorkingMinutes, setMinWorkingMinutes] = useState('4');
+  const [expiryMonths, setExpiryMonths] = useState('3');
+  const [minWorkedHours, setMinWorkedHours] = useState('4');
   const [maxDaysPerMonth, setMaxDaysPerMonth] = useState('2');
   const [isSubmitting, setIsSubmitting] = useState(false);
 
@@ -24,8 +24,8 @@ export default function SuperAdminPoliciesPage() {
       .then((current) => {
         if (!mounted) return;
         setPolicy(current);
-        setCreditExpiryMonths(String(current.expiryMonths ?? 3));
-        setMinWorkingMinutes(String(current.minWorkingMinutes ?? 4));
+        setExpiryMonths(String(current.expiryMonths ?? 3));
+        setMinWorkedHours(String(current.minWorkedHours ?? 4));
         setMaxDaysPerMonth(String(current.maxDaysPerMonth ?? 2));
       })
       .catch(() => {
@@ -45,14 +45,16 @@ export default function SuperAdminPoliciesPage() {
     setIsSubmitting(true);
     setError(null);
     try {
-      await compoffService.updatePolicy({
-        creditExpiryMonths: Number(creditExpiryMonths),
-        minWorkingMinutes: Number(minWorkingMinutes),
+      const updated = await compoffService.updatePolicy({
+        expiryMonths: Number(expiryMonths),
+        minWorkedHours: Number(minWorkedHours),
         maxDaysPerMonth: Number(maxDaysPerMonth),
       });
       toast.success('Comp-off policy updated.');
-      const refreshed = await compoffService.getPolicy();
-      setPolicy(refreshed);
+      setPolicy(updated);
+      setExpiryMonths(String(updated.expiryMonths ?? expiryMonths));
+      setMinWorkedHours(String(updated.minWorkedHours ?? minWorkedHours));
+      setMaxDaysPerMonth(String(updated.maxDaysPerMonth ?? maxDaysPerMonth));
     } catch {
       setError('Could not update the policy.');
     } finally {
@@ -87,8 +89,8 @@ export default function SuperAdminPoliciesPage() {
                 className="mt-1 w-32 rounded-lg border border-slate-300 px-3 py-2 text-sm"
                 type="number"
                 min={1}
-                value={creditExpiryMonths}
-                onChange={(e) => setCreditExpiryMonths(e.target.value)}
+                value={expiryMonths}
+                onChange={(e) => setExpiryMonths(e.target.value)}
               />
             </div>
 
@@ -107,8 +109,9 @@ export default function SuperAdminPoliciesPage() {
                     className="mt-1 w-32 rounded-lg border border-slate-300 px-3 py-2 text-sm"
                     type="number"
                     min={0}
-                    value={minWorkingMinutes}
-                    onChange={(e) => setMinWorkingMinutes(e.target.value)}
+                    step="0.5"
+                    value={minWorkedHours}
+                    onChange={(e) => setMinWorkedHours(e.target.value)}
                   />
                 </div>
                 <div>

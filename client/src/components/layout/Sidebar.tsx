@@ -109,14 +109,17 @@ const roleNavigation: Record<string, NavItem[]> = {
     },
     { label: 'Holidays', href: '/super-admin/holidays', icon: 'calendar' },
     { label: 'Payroll', href: '/super-admin/payroll-approval', icon: 'payroll' },
+    { label: 'Payslips & Exports', href: '/hr/payslips', icon: 'reports' },
     { label: 'Reports', href: '/super-admin/reports', icon: 'reports' },
     { label: 'Professional Tax', href: '/hr/pt', icon: 'pt' },
+    { label: 'Departments', href: '/admin/departments', icon: 'users' },
     {
       label: 'Configuration',
       href: '/super-admin/configuration',
       icon: 'controls',
       submenu: CONFIGURATION_SUBMENU,
     },
+    { label: 'Audit Logs', href: '/super-admin/audit-logs', icon: 'reports' },
   ],
   HR_ADMIN: [
     { label: 'Dashboard', href: '/hr/dashboard', icon: 'dashboard' },
@@ -136,8 +139,10 @@ const roleNavigation: Record<string, NavItem[]> = {
     },
     { label: 'Holidays', href: '/super-admin/holidays', icon: 'calendar' },
     { label: 'Payroll', href: '/hr/payroll', icon: 'payroll' },
+    { label: 'Payslips & Exports', href: '/hr/payslips', icon: 'reports' },
     { label: 'Reports', href: '/hr/reports', icon: 'reports' },
     { label: 'Professional Tax', href: '/hr/pt', icon: 'pt' },
+    { label: 'Departments', href: '/admin/departments', icon: 'users' },
     {
       label: 'Configuration',
       href: '/super-admin/configuration',
@@ -151,6 +156,8 @@ const roleNavigation: Record<string, NavItem[]> = {
     { label: 'Attendance', href: '/employee/attendance', icon: 'attendance' },
     { label: 'Holidays', href: '/super-admin/holidays', icon: 'calendar' },
     { label: 'Apply Leave', href: '/employee/leaves/apply', icon: 'leave' },
+    { label: 'My Leaves', href: '/employee/leaves', icon: 'calendar' },
+    { label: 'Payslips', href: '/employee/payslips', icon: 'payroll' },
     { label: 'Comp-Off', href: '/employee/comp-offs', icon: 'compoff' },
     { label: 'WFH', href: '/employee/wfh', icon: 'wfh' },
   ],
@@ -197,7 +204,7 @@ export default function Sidebar({ role, userName, userEmail, onNavigate }: Sideb
             const Icon = navIcons[item.icon];
             const activeKey = pathKey(item.href);
             const isSectionActive = item.submenu
-              ? item.submenu.some((s) => s.href.split('?')[0] === activeKey)
+              ? location.pathname === activeKey || item.submenu.some((s) => s.href.split('?')[0] === location.pathname)
               : location.pathname === activeKey;
             const isOpen = expanded[activeKey] !== false; // open by default
 

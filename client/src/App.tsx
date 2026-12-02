@@ -1,4 +1,4 @@
-﻿import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
+import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
 import { AuthProvider, useAuth } from './contexts/AuthContext';
 import { ToastProvider } from './contexts/ToastContext';
 import ProtectedRoute from './components/layout/ProtectedRoute';
@@ -9,6 +9,7 @@ import CommonLogin from './pages/auth/CommonLogin';
 import ForgotPassword from './pages/auth/ForgotPassword';
 import ResetPassword from './pages/auth/ResetPassword';
 import VerifyOtp from './pages/auth/VerifyOtp';
+import AcceptInvite from './pages/auth/AcceptInvite';
 
 // Dashboard pages
 import SuperAdminDashboard from './pages/super-admin/Dashboard';
@@ -95,6 +96,7 @@ function App() {
             <Route path="/forgot-password" element={<ForgotPassword />} />
             <Route path="/verify-otp" element={<VerifyOtp />} />
             <Route path="/reset-password" element={<ResetPassword />} />
+            <Route path="/auth/invite/accept" element={<AcceptInvite />} />
             <Route path="/super-admin/login" element={<Navigate to="/login" replace />} />
             <Route path="/admin/login" element={<Navigate to="/login" replace />} />
             <Route path="/hr/login" element={<Navigate to="/login" replace />} />

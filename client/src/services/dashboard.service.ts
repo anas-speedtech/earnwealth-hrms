@@ -148,16 +148,16 @@ export const dashboardService = {
   // Super Admin
   // ================================================================
   async getSuperAdminSummary(): Promise<DashSummary> {
-    const [empResp, adminsResp, hrsResp, pendingLeaves, pendingCredits] = await Promise.all([
+    const [empResp, superAdminsResp, hrsResp, pendingLeaves, pendingCredits] = await Promise.all([
       safe(api.get<EmployeesResponse>('/employees', { params: { page: 1, pageSize: 1 } })),
-      safe(api.get<unknown[]>('/admin-users?role=HR_ADMIN')),
+      safe(api.get<unknown[]>('/admin-users?role=SUPER_ADMIN')),
       safe(api.get<unknown[]>('/admin-users?role=HR_ADMIN')),
       safe(api.get<unknown[]>('/leaves/pending')),
       safe(api.get<CompOffCredit[]>('/compoff/pending')),
     ]);
 
     const totalEmployees = toInt(empResp.data?.pagination?.total);
-    const activeAdmins = arrayLen(adminsResp.data);
+    const activeAdmins = arrayLen(superAdminsResp.data) + arrayLen(hrsResp.data);
     const hrStaff = arrayLen(hrsResp.data);
     // HR sees pending leaves + comp-off credits in their queue
     const pendingCount = arrayLen(pendingLeaves.data) + arrayLen(pendingCredits.data);
@@ -166,9 +166,9 @@ export const dashboardService = {
       title: 'System administration and oversight',
       stats: [
         { key: 'employees', label: 'Total Employees', value: totalEmployees, available: empResp.ok, href: '/admin/employees', tone: 'blue' },
-        { key: 'admins', label: 'Active Admins', value: activeAdmins, available: adminsResp.ok, href: '/admin/employees', tone: 'green' },
+        { key: 'admins', label: 'Active Admins', value: activeAdmins, available: superAdminsResp.ok || hrsResp.ok, href: '/admin/employees', tone: 'green' },
         { key: 'hr', label: 'HR Staff', value: hrStaff, available: hrsResp.ok, href: '/admin/employees', tone: 'purple' },
-        { key: 'pending', label: 'Pending Approvals', value: pendingCount, available: pendingLeaves.ok && pendingCredits.ok, href: '/super-admin/leaves', tone: 'yellow' },
+        { key: 'pending', label: 'Pending Approvals', value: pendingCount, available: pendingLeaves.ok && pendingCredits.ok, href: '/hr/leaves', tone: 'yellow' },
       ],
     };
   },

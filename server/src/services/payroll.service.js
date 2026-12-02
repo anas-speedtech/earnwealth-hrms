@@ -9,6 +9,7 @@ const { PayrollFormulaEngine } = require('./formula-engine');
 const { solveCtcSplit, esicEligible } = require('./statutory-split');
 const { ProfessionalTaxService } = require('./professional-tax.service');
 const { AttendanceService } = require('./attendance.service');
+const { NotificationService } = require('./notification.service');
 const { comparePassword } = require('../utils/password');
 const { env } = require('../config/env');
 
@@ -385,7 +386,31 @@ class PayrollService {
       where.isActive = true;
       where.showOnTeamSalary = true;
     }
-    const rows = await prismaClient.payrollPayhead.findMany({ where, orderBy: [{ type: 'asc' }, { sortOrder: 'asc' }, { id: 'asc' }] });
+    const rows = await prismaClient.payrollPayhead.findMany({ where, orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }] });
+    const rankOf = (r) => {
+      const code = String(r.code || '').toUpperCase();
+      const name = String(r.name || '');
+      const type = String(r.type || '').toUpperCase();
+      const isEmployer = /employer/i.test(name) || /_ER$/.test(code) || /EMPLOYER/.test(code);
+      if (type === 'EARNING' && !isEmployer) {
+        if (code === 'BASIC' || /^basic/i.test(name)) return 10;
+        if (code === 'HRA' || /house rent/i.test(name)) return 20;
+        if (code === 'DA' || /dearness/i.test(name)) return 30;
+        if (['SPL', 'SA'].includes(code) || /special allowance/i.test(name)) return 90;
+        return 50;
+      }
+      if (!isEmployer) {
+        if (['PF', 'EPF', 'EPF@25K'].includes(code) || /provident fund/i.test(name)) return 110;
+        if (['ESI', 'ESIC', 'ESI_EMP'].includes(code) || /esi/i.test(name)) return 120;
+        if (code === 'PT' || /professional tax/i.test(name)) return 130;
+        if (code === 'TDS' || /tax deducted/i.test(name)) return 140;
+        return 150;
+      }
+      if (/provident fund|pf/i.test(name) || /PF/.test(code)) return 210;
+      if (/esi/i.test(name) || /ESI/.test(code)) return 220;
+      return 250;
+    };
+    rows.sort((a, b) => rankOf(a) - rankOf(b) || (Number(a.sortOrder) || 0) - (Number(b.sortOrder) || 0) || a.id - b.id);
     return rows.map((r) => ({
       id: String(r.id),
       code: r.code,
@@ -909,12 +934,10 @@ class PayrollService {
     }
     const { computed, warnings, esicApplies, gross, pfWage } = resolved;
 
-    // PT: surface a visible warning when the state or category needed to price
-    // Professional Tax is missing, instead of silently charging 0.
-    const ptStateMissing = !profile?.stateCode;
-    const ptCategoryMissing = !profile?.ptCategory && !profile?.gender;
-    if (ptStateMissing || ptCategoryMissing) {
-      warnings.push(`Professional Tax will be 0 this run: ${[ptStateMissing ? 'no work state (stateCode) set' : null, ptCategoryMissing ? 'no PT category/gender set' : null].filter(Boolean).join(' + ')}. Set it on the employee's PF/ESI profile.`);
+    // PT: surface a visible warning when Gender is not set in Personal Details.
+    const employeeGender = await this.resolveEmployeeGender(prismaClient, employeeId, profileId, profile);
+    if (!employeeGender) {
+      warnings.push('Professional Tax will be 0: Gender is not set. Set Gender under Personal Details.');
     }
 
     let persisted = null;
@@ -1132,6 +1155,54 @@ class PayrollService {
   }
 
   /**
+   * Resolve an employee's Gender ('MALE' | 'FEMALE' | null) from Personal
+   * Details (employee_personal_profiles.gender), falling back to legacy
+   * employee_payroll_profiles.gender / ptCategory.
+   */
+  static async resolveEmployeeGender(prismaClient, employeeId, profileId = null, payrollProfile = null) {
+    try {
+      const empId = Number(employeeId);
+      const profId = Number(profileId || payrollProfile?.employeeId || 0);
+      const rows = await prismaClient.$queryRawUnsafe(
+        `SELECT pp.gender
+         FROM employee_personal_profiles pp
+         LEFT JOIN employees e ON e.employeeCode = pp.employeeCode
+         LEFT JOIN employee_profiles ep ON ep.employeeCode = pp.employeeCode
+         WHERE (e.id = ? OR ep.id = ?) AND pp.gender IS NOT NULL AND pp.gender <> ''
+         LIMIT 1`,
+        Number.isFinite(empId) ? empId : -1,
+        Number.isFinite(profId) && profId > 0 ? profId : -1
+      );
+      const fromPersonal = rows && rows.length ? String(rows[0].gender || '').trim().toUpperCase() : '';
+      if (fromPersonal === 'MALE' || fromPersonal === 'FEMALE') return fromPersonal;
+    } catch {
+      // employee_personal_profiles may not exist yet in unit-test / fresh DBs
+    }
+    const fromProfile = String(payrollProfile?.gender || payrollProfile?.ptCategory || '').trim().toUpperCase();
+    return fromProfile === 'MALE' || fromProfile === 'FEMALE' ? fromProfile : null;
+  }
+
+  /**
+   * Simple Indian Professional Tax (Maharashtra PT Act, 1975 — amended 2023):
+   *   Male:   <= 7,500 -> 0 | 7,501–10,000 -> 175 | > 10,000 -> 200 (300 in Feb)
+   *   Female: <= 25,000 -> 0 | > 25,000 -> 200 (300 in Feb)
+   */
+  static computeIndianProfessionalTax(grossMonthly, gender, isFebruary = false) {
+    const g = Math.ceil(Number(grossMonthly) || 0);
+    const cat = String(gender || '').trim().toUpperCase();
+    if (cat === 'FEMALE') {
+      if (g <= 25000) return 0;
+      return isFebruary ? 300 : 200;
+    }
+    if (cat === 'MALE') {
+      if (g <= 7500) return 0;
+      if (g <= 10000) return 175;
+      return isFebruary ? 300 : 200;
+    }
+    return 0;
+  }
+
+  /**
    * Calculate a single salary component row on the Team -> Salary tab.
    * Uses the payhead's configured formula (evaluated with CTC + already-calculated
    * sibling rows + statutory engine fallback values), or falls back to the
@@ -1245,7 +1316,12 @@ class PayrollService {
       } else if (codeUpper === 'ESI_ER') {
         monthly = solved.emrESI;
       } else if (codeUpper === 'PT') {
-        monthly = round(Number(rules.professionTax) || 0);
+        const gender = await this.resolveEmployeeGender(prismaClient, employeeId, profileId, profile);
+        const earningsFromCurrent = Object.entries(currentValues || {})
+          .filter(([k]) => !['GROSS', 'CTC', 'PF', 'EPF', 'EPF@25K', 'PF_ER', 'ESI', 'ESIC', 'ESI_EMP', 'ESI_ER', 'PT', 'TDS'].includes(String(k).toUpperCase()))
+          .reduce((acc, [, v]) => acc + (Number(v) || 0), 0);
+        const grossForPt = earningsFromCurrent > 0 ? earningsFromCurrent : (solved ? solved.gross : 0);
+        monthly = round(this.computeIndianProfessionalTax(grossForPt, gender, false));
       } else {
         monthly = round(Number(manualAmount) || 0);
       }
@@ -2273,23 +2349,24 @@ class PayrollService {
 
     const prismaClient = getPrisma();
 
+    const parsedId = parseInt(payrollId, 10);
     const payroll = await prismaClient.payrollRecord.findUnique({
-      where: { id: parseInt(payrollId, 10) },
+      where: { id: parsedId },
     });
 
     if (!payroll) {
       throw new AppError(PayrollErrorCodes.PAYROLL_NOT_FOUND, 'Payroll not found.', 404);
     }
 
-    if (payroll.status !== 'APPROVED') {
-      throw new AppError(PayrollErrorCodes.PAYROLL_NOT_APPROVED, 'Only approved payroll can have a payslip generated.', 400);
+    if (!['APPROVED', 'LOCKED', 'PAID'].includes(payroll.status)) {
+      throw new AppError(PayrollErrorCodes.PAYROLL_NOT_APPROVED, 'Only approved, locked, or paid payroll can have a payslip generated.', 400);
     }
 
     // Simplify-PT block: no payslip when PT could not be priced.
     this.assertPTResolved(payroll);
 
     const existingPayslip = await prismaClient.payslip.findUnique({
-      where: { payrollRecordId: parseInt(payrollId, 10) },
+      where: { payrollRecordId: parsedId },
     });
 
     if (existingPayslip) {
@@ -2298,7 +2375,7 @@ class PayrollService {
 
     const payslip = await prismaClient.payslip.create({
       data: {
-        payrollRecordId: payrollId,
+        payrollRecordId: parsedId,
         employeeId: payroll.employeeId,
         month: payroll.month,
         year: payroll.year,
@@ -2308,6 +2385,13 @@ class PayrollService {
     });
 
     logger.info(`Payslip generated for payroll ${payrollId} by ${reqUser.email}`);
+    void NotificationService.notifyEmployee({
+      profileId: payroll.employeeId,
+      title: `Payslip Ready (${payroll.month}/${payroll.year})`,
+      message: `Your salary slip for ${payroll.month}/${payroll.year} is now available to download.`,
+      type: 'PAYSLIP',
+      link: '/employee/payslips',
+    });
 
     return {
       id: payslip.id,
@@ -2394,6 +2478,95 @@ class PayrollService {
     };
   }
 
+  static async listPayslips(reqUser, { month, year } = {}) {
+    if (!this.canManagePayroll(reqUser)) {
+      throw new AppError(AppErrorCodes.FORBIDDEN, 'You do not have permission to view payslips.', 403);
+    }
+    const prismaClient = getPrisma();
+    const where = {};
+    if (month) where.month = Number(month);
+    if (year) where.year = Number(year);
+
+    const payslips = await prismaClient.payslip.findMany({
+      where,
+      orderBy: [{ year: 'desc' }, { month: 'desc' }, { id: 'desc' }],
+      include: {
+        payrollRecord: {
+          include: { components: { orderBy: { sortOrder: 'asc' } } },
+        },
+      },
+    });
+
+    const empIds = [...new Set(payslips.map((p) => p.employeeId))];
+    const profiles = empIds.length
+      ? await prismaClient.employeeProfile.findMany({
+          where: { id: { in: empIds } },
+          select: { id: true, employeeCode: true, firstName: true, lastName: true },
+        })
+      : [];
+    const byProfileId = new Map(profiles.map((p) => [p.id, p]));
+
+    return payslips.map((p) => {
+      const emp = byProfileId.get(p.employeeId);
+      return {
+        ...this.formatPayslip(p),
+        employeeCode: emp?.employeeCode || '',
+        employeeName: emp ? `${emp.firstName || ''} ${emp.lastName || ''}`.trim() : '',
+      };
+    });
+  }
+
+  static async bulkGeneratePayslipsByPeriod(reqUser, { month, year }) {
+    if (!this.canManagePayroll(reqUser)) {
+      throw new AppError(AppErrorCodes.FORBIDDEN, 'You do not have permission to generate payslips.', 403);
+    }
+    const m = Number(month);
+    const y = Number(year);
+    if (!m || !y) {
+      throw new AppError(AppErrorCodes.VALIDATION_ERROR, 'Month and year are required.', 400);
+    }
+    const prismaClient = getPrisma();
+    const records = await prismaClient.payrollRecord.findMany({
+      where: { month: m, year: y, status: { in: ['APPROVED', 'LOCKED', 'PAID'] } },
+      include: { payslip: true },
+    });
+
+    let generated = 0;
+    let skipped = 0;
+    const errors = [];
+    for (const rec of records) {
+      if (rec.payslip) {
+        skipped += 1;
+        continue;
+      }
+      try {
+        this.assertPTResolved(rec);
+        await prismaClient.payslip.create({
+          data: {
+            payrollRecordId: rec.id,
+            employeeId: rec.employeeId,
+            month: rec.month,
+            year: rec.year,
+            pdfPath: null,
+            generatedBy: reqUser.id,
+          },
+        });
+        generated += 1;
+        void NotificationService.notifyEmployee({
+          profileId: rec.employeeId,
+          title: `Payslip Ready (${rec.month}/${rec.year})`,
+          message: `Your salary slip for ${rec.month}/${rec.year} is now available to download.`,
+          type: 'PAYSLIP',
+          link: '/employee/payslips',
+        });
+      } catch (err) {
+        errors.push({ payrollRecordId: rec.id, message: err.message });
+      }
+    }
+    logger.info(`Bulk payslips generated for ${m}/${y}: generated=${generated}, skipped=${skipped}, errors=${errors.length}`);
+    return { month: m, year: y, totalEligible: records.length, generated, skipped, errors };
+  }
+
   // ---- PDF Payslip Generation ----
 
   static async getPayslipPDF(reqUser, payslipId) {
@@ -2415,11 +2588,11 @@ class PayrollService {
 
     const payroll = payslip.payrollRecord;
 
-    // Only approved payrolls produce downloadable payslips
-    if (payroll.status !== 'APPROVED') {
+    // Approved, Locked, and Paid payrolls produce downloadable payslips
+    if (!['APPROVED', 'LOCKED', 'PAID'].includes(payroll.status)) {
       throw new AppError(
         PayrollErrorCodes.PAYROLL_NOT_APPROVED,
-        'Payslip is not available for download. Only approved payroll records can be downloaded.',
+        'Payslip is not available for download. Only approved, locked, or paid payroll records can be downloaded.',
         400
       );
     }
@@ -2499,14 +2672,50 @@ class PayrollService {
     const ruleRow = await prismaClient.payrollRule.findFirst({ select: { notes: true } }).catch(() => null);
     const rulesNotes = ruleRow ? String(ruleRow.notes || '') : '';
 
-    // Date of joining from the legacy employees table via the profile's userId.
+    // Date of joining + statutory/bank details + attendance snapshot
     let dateOfJoining = null;
+    let legacyEmployeeId = null;
     if (profile?.userId != null) {
       const legacyEmployee = await prismaClient.employee.findUnique({
         where: { userId: profile.userId },
-        select: { joiningDate: true },
+        select: { id: true, joiningDate: true },
       }).catch(() => null);
-      if (legacyEmployee) dateOfJoining = legacyEmployee.joiningDate;
+      if (legacyEmployee) {
+        dateOfJoining = legacyEmployee.joiningDate;
+        legacyEmployeeId = legacyEmployee.id;
+      }
+    }
+
+    const statutoryProfile = prismaClient.employeePayrollProfile?.findUnique
+      ? await prismaClient.employeePayrollProfile.findUnique({
+          where: { employeeId: payroll.employeeId },
+          select: { uan: true, esicNumber: true, pan: true },
+        }).catch(() => null)
+      : null;
+
+    let bankName = null;
+    let accountNumber = null;
+    if (legacyEmployeeId != null && prismaClient.$queryRawUnsafe) {
+      const bankRows = await prismaClient.$queryRawUnsafe(
+        'SELECT bankName, accountNumber FROM payout_details WHERE employeeId = ? LIMIT 1',
+        Number(legacyEmployeeId)
+      ).catch(() => []);
+      if (bankRows && bankRows.length) {
+        bankName = bankRows[0].bankName || null;
+        accountNumber = bankRows[0].accountNumber || null;
+      }
+    }
+
+    let workedDays = null;
+    let lopDays = null;
+    if (payroll.attendanceSnapshotJson) {
+      try {
+        const snap = JSON.parse(payroll.attendanceSnapshotJson);
+        if (snap.paidDays != null) workedDays = snap.paidDays;
+        else if (snap.presentDays != null) workedDays = snap.presentDays;
+        if (snap.lopDays != null) lopDays = snap.lopDays;
+        else if (snap.unpaidDays != null) lopDays = snap.unpaidDays;
+      } catch { /* ignore malformed snapshot */ }
     }
 
     const pdfBuffer = await generatePayslipPDF({
@@ -2526,7 +2735,14 @@ class PayrollService {
       earnings,
       deductions,
       employerContributions,
+      workedDays,
+      lopDays,
       dateOfJoining,
+      uan: statutoryProfile?.uan || null,
+      esicNumber: statutoryProfile?.esicNumber || null,
+      pan: statutoryProfile?.pan || null,
+      bankName,
+      accountNumber,
       notes: rulesNotes,
       payslipGeneratedAt: payslip.generatedAt,
     });
@@ -2535,6 +2751,326 @@ class PayrollService {
       pdfBuffer,
       filename: getPayslipFilename(profile?.employeeCode, payroll.month, payroll.year),
     };
+  }
+
+  // ---- Indian SME Compliance & Payout Exports (Bank Transfer / PF ECR / ESIC Challan) ----
+
+  static csvEscape(v) {
+    const s = v == null ? '' : String(v);
+    return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+  }
+
+  static async exportBankTransferSheet(reqUser, { month, year }) {
+    if (!this.canManagePayroll(reqUser)) {
+      throw new AppError(AppErrorCodes.FORBIDDEN, 'You do not have permission to export bank transfer sheets.', 403);
+    }
+    const m = Number(month);
+    const y = Number(year);
+    if (!m || !y) throw new AppError(AppErrorCodes.VALIDATION_ERROR, 'Month and year are required.', 400);
+
+    const prismaClient = getPrisma();
+    const records = await prismaClient.payrollRecord.findMany({
+      where: { month: m, year: y, status: { in: ['APPROVED', 'LOCKED', 'PAID'] } },
+      orderBy: { id: 'asc' },
+    });
+
+    const empIds = [...new Set(records.map((r) => r.employeeId))];
+    const profiles = empIds.length
+      ? await prismaClient.employeeProfile.findMany({
+          where: { id: { in: empIds } },
+          select: { id: true, userId: true, employeeCode: true, firstName: true, lastName: true },
+        })
+      : [];
+    const byProfileId = new Map(profiles.map((p) => [p.id, p]));
+
+    const userIds = profiles.map((p) => p.userId).filter((u) => u != null);
+    const legacyEmps = userIds.length
+      ? await prismaClient.employee.findMany({ where: { userId: { in: userIds } }, select: { id: true, userId: true } })
+      : [];
+    const empIdByUserId = new Map(legacyEmps.map((e) => [e.userId, e.id]));
+
+    const bankByLegacyEmpId = new Map();
+    if (legacyEmps.length) {
+      const bankRows = await prismaClient.$queryRawUnsafe(
+        `SELECT employeeId, bankName, accountNumber FROM payout_details WHERE employeeId IN (${legacyEmps.map(() => '?').join(',')})`,
+        ...legacyEmps.map((e) => Number(e.id))
+      ).catch(() => []);
+      for (const b of bankRows) bankByLegacyEmpId.set(Number(b.employeeId), b);
+    }
+
+    const header = ['Employee Code', 'Employee Name', 'Bank Name', 'Account Number', 'Net Pay (INR)', 'Period', 'Payroll Status'];
+    const lines = [header.map(this.csvEscape).join(',')];
+    for (const r of records) {
+      const p = byProfileId.get(r.employeeId);
+      const legacyId = p ? empIdByUserId.get(p.userId) : null;
+      const bank = legacyId ? bankByLegacyEmpId.get(Number(legacyId)) : null;
+      const name = p ? `${p.firstName || ''} ${p.lastName || ''}`.trim() : '';
+      lines.push([
+        p?.employeeCode || '',
+        name,
+        bank?.bankName || '',
+        bank?.accountNumber ? `'${bank.accountNumber}` : '',
+        Number(r.netPay || 0).toFixed(2),
+        `${String(m).padStart(2, '0')}/${y}`,
+        r.status,
+      ].map(this.csvEscape).join(','));
+    }
+    return {
+      csv: lines.join('\r\n'),
+      filename: `Bank-Transfer-${y}-${String(m).padStart(2, '0')}.csv`,
+    };
+  }
+
+  static async exportPfEcr(reqUser, { month, year }) {
+    if (!this.canManagePayroll(reqUser)) {
+      throw new AppError(AppErrorCodes.FORBIDDEN, 'You do not have permission to export PF ECR.', 403);
+    }
+    const m = Number(month);
+    const y = Number(year);
+    if (!m || !y) throw new AppError(AppErrorCodes.VALIDATION_ERROR, 'Month and year are required.', 400);
+
+    const prismaClient = getPrisma();
+    const records = await prismaClient.payrollRecord.findMany({
+      where: { month: m, year: y, status: { in: ['APPROVED', 'LOCKED', 'PAID'] } },
+      include: { components: true },
+      orderBy: { id: 'asc' },
+    });
+
+    const empIds = [...new Set(records.map((r) => r.employeeId))];
+    const [profiles, payrollProfiles] = await Promise.all([
+      empIds.length
+        ? prismaClient.employeeProfile.findMany({ where: { id: { in: empIds } }, select: { id: true, employeeCode: true, firstName: true, lastName: true } })
+        : [],
+      empIds.length
+        ? prismaClient.employeePayrollProfile.findMany({ where: { employeeId: { in: empIds } }, select: { employeeId: true, uan: true } })
+        : [],
+    ]);
+    const byProfileId = new Map(profiles.map((p) => [p.id, p]));
+    const uanByProfileId = new Map(payrollProfiles.map((p) => [p.employeeId, p.uan || '']));
+
+    const round = (n) => Math.round((Number(n) || 0) * 100) / 100;
+    const header = ['UAN', 'Employee Code', 'Employee Name', 'Gross Wages', 'EPF Wages', 'EPS Wages', 'Employee PF (12%)', 'Employer EPS (8.33%)', 'Employer EPF (3.67%)', 'LOP Days'];
+    const lines = [header.map(this.csvEscape).join(',')];
+
+    for (const r of records) {
+      const pfEmpComp = (r.components || []).find((c) => c.type === 'DEDUCTION' && /provident fund|pf/i.test(c.name || ''));
+      const pfEmp = pfEmpComp ? Number(pfEmpComp.amount) : 0;
+      if (pfEmp <= 0) continue;
+
+      const p = byProfileId.get(r.employeeId);
+      const name = p ? `${p.firstName || ''} ${p.lastName || ''}`.trim() : '';
+      const epfWage = round(pfEmp / 0.12);
+      const epsWage = Math.min(epfWage, 15000);
+      const epsAmt = round(epsWage * 0.0833);
+      const epfErDiff = round(Math.max(0, pfEmp - epsAmt));
+      let lopDays = 0;
+      if (r.attendanceSnapshotJson) {
+        try {
+          const snap = JSON.parse(r.attendanceSnapshotJson);
+          lopDays = Number(snap.lopDays ?? snap.unpaidDays ?? 0);
+        } catch { /* ignore */ }
+      }
+      lines.push([
+        uanByProfileId.get(r.employeeId) || '',
+        p?.employeeCode || '',
+        name,
+        Number(r.grossEarnings || 0).toFixed(2),
+        epfWage.toFixed(2),
+        epsWage.toFixed(2),
+        pfEmp.toFixed(2),
+        epsAmt.toFixed(2),
+        epfErDiff.toFixed(2),
+        lopDays,
+      ].map(this.csvEscape).join(','));
+    }
+    return {
+      csv: lines.join('\r\n'),
+      filename: `PF-ECR-${y}-${String(m).padStart(2, '0')}.csv`,
+    };
+  }
+
+  static async exportEsicChallan(reqUser, { month, year }) {
+    if (!this.canManagePayroll(reqUser)) {
+      throw new AppError(AppErrorCodes.FORBIDDEN, 'You do not have permission to export ESIC challan.', 403);
+    }
+    const m = Number(month);
+    const y = Number(year);
+    if (!m || !y) throw new AppError(AppErrorCodes.VALIDATION_ERROR, 'Month and year are required.', 400);
+
+    const prismaClient = getPrisma();
+    const records = await prismaClient.payrollRecord.findMany({
+      where: { month: m, year: y, status: { in: ['APPROVED', 'LOCKED', 'PAID'] } },
+      include: { components: true },
+      orderBy: { id: 'asc' },
+    });
+
+    const empIds = [...new Set(records.map((r) => r.employeeId))];
+    const [profiles, payrollProfiles] = await Promise.all([
+      empIds.length
+        ? prismaClient.employeeProfile.findMany({ where: { id: { in: empIds } }, select: { id: true, employeeCode: true, firstName: true, lastName: true } })
+        : [],
+      empIds.length
+        ? prismaClient.employeePayrollProfile.findMany({ where: { employeeId: { in: empIds } }, select: { employeeId: true, esicNumber: true } })
+        : [],
+    ]);
+    const byProfileId = new Map(profiles.map((p) => [p.id, p]));
+    const esicByProfileId = new Map(payrollProfiles.map((p) => [p.employeeId, p.esicNumber || '']));
+
+    const header = ['ESIC Number', 'Employee Code', 'Employee Name', 'Paid Days', 'Gross Wages', 'Employee ESIC (0.75%)', 'Employer ESIC (3.25%)', 'Total ESIC'];
+    const lines = [header.map(this.csvEscape).join(',')];
+
+    for (const r of records) {
+      const esiEmpComp = (r.components || []).find((c) => c.type === 'DEDUCTION' && /esi/i.test(c.name || ''));
+      const esiErComp = (r.components || []).find((c) => c.type === 'MEMO' && /esi/i.test(c.name || ''));
+      const esiEmp = esiEmpComp ? Number(esiEmpComp.amount) : 0;
+      const esiEr = esiErComp ? Number(esiErComp.amount) : 0;
+      if (esiEmp <= 0 && esiEr <= 0) continue;
+
+      const p = byProfileId.get(r.employeeId);
+      const name = p ? `${p.firstName || ''} ${p.lastName || ''}`.trim() : '';
+      let paidDays = '';
+      if (r.attendanceSnapshotJson) {
+        try {
+          const snap = JSON.parse(r.attendanceSnapshotJson);
+          paidDays = snap.paidDays ?? snap.presentDays ?? '';
+        } catch { /* ignore */ }
+      }
+      lines.push([
+        esicByProfileId.get(r.employeeId) || '',
+        p?.employeeCode || '',
+        name,
+        paidDays,
+        Number(r.grossEarnings || 0).toFixed(2),
+        esiEmp.toFixed(2),
+        esiEr.toFixed(2),
+        (esiEmp + esiEr).toFixed(2),
+      ].map(this.csvEscape).join(','));
+    }
+    return {
+      csv: lines.join('\r\n'),
+      filename: `ESIC-Challan-${y}-${String(m).padStart(2, '0')}.csv`,
+    };
+  }
+
+  // ---- Employee Offboarding & Full & Final (F&F) Settlement ----
+
+  static async getFnfPreview(reqUser, employeeId, lastWorkingDate) {
+    if (!this.canManagePayroll(reqUser)) {
+      throw new AppError(AppErrorCodes.FORBIDDEN, 'You do not have permission to view F&F settlement.', 403);
+    }
+    const prismaClient = getPrisma();
+    const round = (n) => Math.round((Number(n) || 0) * 100) / 100;
+    const lwd = lastWorkingDate ? new Date(lastWorkingDate) : new Date();
+    if (Number.isNaN(lwd.getTime())) {
+      throw new AppError(AppErrorCodes.VALIDATION_ERROR, 'Invalid last working date.', 400);
+    }
+
+    const profileId = await this.resolveProfileId(prismaClient, employeeId);
+    let monthlyCTC = 0;
+    let monthlyGross = 0;
+    if (profileId) {
+      const structure = await this.findOpenSalaryStructure(prismaClient, profileId, {
+        include: { components: { where: { isActive: true } } },
+      });
+      if (structure) {
+        monthlyCTC = round(Number(structure.monthlyCTC) || 0);
+        const earnSum = (structure.components || [])
+          .filter((c) => c.type === 'EARNING')
+          .reduce((s, c) => s + (Number(c.amount) || 0), 0);
+        monthlyGross = earnSum > 0 ? round(earnSum) : monthlyCTC;
+      }
+    }
+
+    const year = lwd.getUTCFullYear();
+    const month = lwd.getUTCMonth() + 1;
+    const daysInMonth = new Date(Date.UTC(year, month, 0)).getUTCDate();
+    const proRataDays = lwd.getUTCDate();
+    const proRataSalary = round((monthlyGross / daysInMonth) * proRataDays);
+
+    // Unused paid leave balance for the exit year
+    let unusedPaidLeaveDays = 0;
+    try {
+      const lbRows = await prismaClient.$queryRawUnsafe(
+        `SELECT COALESCE(SUM(lb.availableBalance), 0) AS total
+         FROM leave_balances lb
+         JOIN leave_types lt ON lt.id = lb.leaveTypeId
+         WHERE lb.employeeId = ? AND lb.year = ? AND lt.classification = 'PAID' AND lt.isActive = 1`,
+        Number(employeeId),
+        year
+      );
+      unusedPaidLeaveDays = round(Number(lbRows?.[0]?.total || 0));
+    } catch { /* ignore */ }
+    const leaveEncashment = round((monthlyGross / 30) * unusedPaidLeaveDays);
+
+    // Active loan outstanding balance
+    let outstandingLoans = 0;
+    if (profileId) {
+      const loans = await prismaClient.employeeLoan.findMany({
+        where: { employeeId: profileId, status: 'ACTIVE' },
+        select: { outstandingAmount: true },
+      }).catch(() => []);
+      outstandingLoans = round(loans.reduce((s, l) => s + (Number(l.outstandingAmount) || 0), 0));
+    }
+
+    const netFnfPayable = round(proRataSalary + leaveEncashment - outstandingLoans);
+
+    return {
+      employeeId: String(employeeId),
+      lastWorkingDate: lwd.toISOString().slice(0, 10),
+      monthlyCTC,
+      monthlyGross,
+      daysInMonth,
+      proRataDays,
+      proRataSalary,
+      unusedPaidLeaveDays,
+      leaveEncashment,
+      outstandingLoans,
+      netFnfPayable,
+    };
+  }
+
+  static async offboardEmployee(reqUser, employeeId, { lastWorkingDate, reason = '', notes = '' }) {
+    if (!this.canManagePayroll(reqUser)) {
+      throw new AppError(AppErrorCodes.FORBIDDEN, 'You do not have permission to offboard employees.', 403);
+    }
+    const prismaClient = getPrisma();
+    const preview = await this.getFnfPreview(reqUser, employeeId, lastWorkingDate);
+
+    // Deactivate employee & login account cleanly
+    const empRows = await prismaClient.$queryRawUnsafe(
+      'SELECT id, userId, employeeCode FROM employees WHERE id = ? LIMIT 1',
+      Number(employeeId)
+    );
+    if (!empRows || !empRows.length) {
+      throw new AppError(AppErrorCodes.NOT_FOUND, 'Employee not found.', 404);
+    }
+    const emp = empRows[0];
+    await prismaClient.$executeRawUnsafe(
+      "UPDATE employees SET status = 'INACTIVE', updatedAt = NOW(3) WHERE id = ?",
+      Number(emp.id)
+    );
+    if (emp.userId) {
+      await prismaClient.$executeRawUnsafe(
+        'UPDATE users SET isActive = 0, updatedAt = NOW(3) WHERE id = ?',
+        Number(emp.userId)
+      );
+    }
+
+    this.writeConfigAudit(prismaClient, {
+      actorId: reqUser.id,
+      action: 'EMPLOYEE_OFFBOARDED',
+      afterValue: {
+        employeeId: String(emp.id),
+        employeeCode: emp.employeeCode,
+        lastWorkingDate: preview.lastWorkingDate,
+        reason: String(reason || '').trim(),
+        notes: String(notes || '').trim(),
+        fnf: preview,
+      },
+    });
+
+    logger.info('Employee offboarded with F&F summary', { employeeId: emp.id, lastWorkingDate: preview.lastWorkingDate, by: reqUser.email });
+    return { status: 'INACTIVE', fnf: preview };
   }
 
   // ---- Payroll period lifecycle ----
@@ -3230,19 +3766,19 @@ class PayrollService {
    * if one exists (the pre-PT-module behaviour), otherwise PT is 0/skipped.
    */
   static async computeProfessionalTax(prismaClient, payrollProfile, gross, month, year, legacyPtRule = null, rules = {}) {
-    // Simplify-PT: the company-level default work state (MH) applies to every
-    // employee; a per-employee stateCode (Official tab override) wins when set.
-    const stateCode = payrollProfile?.stateCode || String(rules.ptDefaultState || 'MH').toUpperCase() || null;
+    // Simplify-PT: Maharashtra PT slabs (Indian law) driven by Gender from Personal Details.
+    const stateCode = payrollProfile?.stateCode || String(rules.ptDefaultState || 'MH').toUpperCase() || 'MH';
     const isFebruary = Number(month) === 2;
     const payDateISO = new Date(Date.UTC(year, month - 1, 1)).toISOString();
+    const resolvedGender = await this.resolveEmployeeGender(prismaClient, null, payrollProfile?.employeeId, payrollProfile);
 
     if (stateCode) {
       await ProfessionalTaxService.ensureSchema(prismaClient);
       const pt = await ProfessionalTaxService.computeForEmployee(prismaClient, {
         employeeId: payrollProfile?.employeeId,
         stateCode,
-        category: payrollProfile?.ptCategory,
-        gender: payrollProfile?.gender,
+        category: resolvedGender || payrollProfile?.ptCategory,
+        gender: resolvedGender || payrollProfile?.gender,
         ptProfile: payrollProfile,
         grossSalary: gross,
         month,

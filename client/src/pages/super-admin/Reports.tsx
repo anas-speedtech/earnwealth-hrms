@@ -100,11 +100,14 @@ export default function SuperAdminReportsPage() {
             <Panel title="Employees by Department">
               <DonutPanel
                 data={donut(
-                  departments.map((department) => ({
-                    label: department.name,
-                    value: department.employeeCount,
-                    color: '#3b82f6',
-                  })),
+                  departments.map((department, idx) => {
+                    const palette = ['#06b6d4', '#3b82f6', '#8b5cf6', '#10b981', '#f59e0b', '#ef4444', '#ec4899', '#14b8a6'];
+                    return {
+                      label: department.name,
+                      value: department.employeeCount,
+                      color: palette[idx % palette.length],
+                    };
+                  }),
                 )}
                 centerValue={String(totalEmployees)}
                 centerLabel="Total"

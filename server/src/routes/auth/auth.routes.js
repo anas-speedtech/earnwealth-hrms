@@ -183,6 +183,19 @@ router.post('/auth/invite/accept', validateBody(z.object({
   }
 });
 
+// Change password for signed-in user (all roles)
+router.post('/auth/change-password', authenticate, validateBody(z.object({
+  currentPassword: z.string().min(1),
+  newPassword: z.string().min(8),
+})), async (req, res, next) => {
+  try {
+    const result = await AuthService.changePassword(req.user.id, req.body.currentPassword, req.body.newPassword);
+    res.json(result);
+  } catch (err) {
+    next(err);
+  }
+});
+
 // Role-protected test endpoints
 router.get('/auth/sa-dashboard', authenticate, authorize(Role.SUPER_ADMIN), (_req, res) => {
   res.json({ message: 'Welcome, Super Admin', role: Role.SUPER_ADMIN });

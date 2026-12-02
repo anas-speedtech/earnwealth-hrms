@@ -51,6 +51,16 @@ export const authService = {
   async logout(refreshToken: string): Promise<void> {
     await api.post('/auth/logout', { refreshToken });
   },
+
+  async acceptInvite(token: string, password: string): Promise<{ message?: string }> {
+    const { data } = await api.post('/auth/invite/accept', { token, password });
+    return data;
+  },
+
+  async changePassword(currentPassword: string, newPassword: string): Promise<{ message: string }> {
+    const { data } = await api.post('/auth/change-password', { currentPassword, newPassword });
+    return data;
+  },
 };
 
 export const passwordService = {

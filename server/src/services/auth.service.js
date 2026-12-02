@@ -874,6 +874,29 @@ class AuthService {
       logger.error('Failed to write audit log', { action, entityType, entityId });
     }
   }
+  static async changePassword(userId, currentPassword, newPassword) {
+    const prismaClient = getPrisma();
+    const rows = await prismaClient.$queryRawUnsafe(
+      'SELECT id, email, passwordHash FROM users WHERE id = ? LIMIT 1',
+      Number(userId)
+    );
+    if (!rows || !rows.length) {
+      throw new AppError(AppErrorCodes.NOT_FOUND, 'User not found.', 404);
+    }
+    const user = rows[0];
+    const valid = await comparePassword(currentPassword, String(user.passwordHash || ''));
+    if (!valid) {
+      throw new AppError(AppErrorCodes.INVALID_CREDENTIALS, 'Current password is incorrect.', 400);
+    }
+    const newHash = await hashPassword(newPassword);
+    await prismaClient.$executeRawUnsafe(
+      'UPDATE users SET passwordHash = ?, updatedAt = NOW(3) WHERE id = ?',
+      newHash,
+      Number(userId)
+    );
+    logger.info('Password changed by user', { userId });
+    return { message: 'Password updated successfully.' };
+  }
 }
 
 module.exports = { AuthService, getPrisma, setupTestPrisma, resetPrisma };

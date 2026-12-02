@@ -13,7 +13,7 @@ const PDFDocument = require('pdfkit');
 
 const COMPANY_NAME = 'EarnWealth';
 const COMPANY_TAGLINE = 'Kamate Raho';
-const CURRENCY_SYMBOL = '₹';
+const CURRENCY_SYMBOL = 'Rs.';
 
 const GREEN = '#2e7d32';
 const GREEN_BG = '#d4edda';
@@ -43,6 +43,30 @@ function fmtDate(iso) {
   return d.toLocaleDateString('en-IN', { day: '2-digit', month: '2-digit', year: 'numeric' });
 }
 
+function numberToIndianWords(amount) {
+  const n = Math.round(Math.abs(Number(amount) || 0));
+  if (n === 0) return 'Zero Rupees Only';
+  const ones = ['', 'One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven', 'Eight', 'Nine',
+    'Ten', 'Eleven', 'Twelve', 'Thirteen', 'Fourteen', 'Fifteen', 'Sixteen', 'Seventeen', 'Eighteen', 'Nineteen'];
+  const tens = ['', '', 'Twenty', 'Thirty', 'Forty', 'Fifty', 'Sixty', 'Seventy', 'Eighty', 'Ninety'];
+  const twoDigits = (x) => (x < 20 ? ones[x] : `${tens[Math.floor(x / 10)]}${x % 10 ? ' ' + ones[x % 10] : ''}`);
+  const threeDigits = (x) => {
+    const h = Math.floor(x / 100);
+    const rem = x % 100;
+    return `${h ? ones[h] + ' Hundred' : ''}${h && rem ? ' ' : ''}${rem ? twoDigits(rem) : ''}`;
+  };
+  const crore = Math.floor(n / 10000000);
+  const lakh = Math.floor((n % 10000000) / 100000);
+  const thousand = Math.floor((n % 100000) / 1000);
+  const rest = n % 1000;
+  const parts = [];
+  if (crore) parts.push(`${twoDigits(crore)} Crore`);
+  if (lakh) parts.push(`${twoDigits(lakh)} Lakh`);
+  if (thousand) parts.push(`${twoDigits(thousand)} Thousand`);
+  if (rest) parts.push(threeDigits(rest));
+  return `${parts.join(' ')} Rupees Only`;
+}
+
 /**
  * @param {Object} data — see module usage in payroll.service.getPayslipPDF
  */
@@ -59,6 +83,11 @@ function generatePayslipPDF({
   workedDays,
   lopDays,
   dateOfJoining,
+  uan,
+  esicNumber,
+  pan,
+  bankName,
+  accountNumber,
   notes,
   grossEarnings,
   totalDeductions,
@@ -98,21 +127,24 @@ function generatePayslipPDF({
   const rowH = 15;
   const labelW = 96;
 
+  const uanEsicDisplay = [uan, esicNumber].filter(Boolean).join(' / ') || '—';
+  const bankDisplay = [bankName, accountNumber].filter(Boolean).join(' — ') || '—';
+
   const infoLeft = [
     ['Employee Name', employeeName || '—'],
     ['Employee ID', employeeCode || '—'],
     ['Designation', designation || '—'],
     ['Department', department || '—'],
     ['Worked / Paid Days', workedDays != null ? String(workedDays) : '—'],
-    ['Net Payable', `${formatCurrency(netPay)} ${CURRENCY_SYMBOL}`],
+    ['Net Payable', `${CURRENCY_SYMBOL} ${formatCurrency(netPay)}`],
   ];
   const infoRight = [
     ['Date Of Joining', fmtDate(dateOfJoining)],
     ['LOP Days', lopDays != null ? String(lopDays) : '—'],
-    ['UAN / ESIC No.', '—'],
-    ['Back / A/C Number', '—'],
-    ['PAN Number', '—'],
-    ['PF No.', '—'],
+    ['UAN / ESIC No.', uanEsicDisplay],
+    ['Bank / A/C Number', bankDisplay],
+    ['PAN Number', pan || '—'],
+    ['PF No.', uan || '—'],
   ];
 
   const infoY = y;
@@ -189,9 +221,12 @@ function generatePayslipPDF({
   // ---- NETPAY band ----
   doc.fillColor(GREEN_BG).rect(margin, y, innerW, 24).fill();
   doc.font('Helvetica-Bold').fontSize(12).fillColor(GREEN);
-  doc.text('NETPAY', margin + 8, y + 7, { width: 100 });
-  doc.text(`${CURRENCY_SYMBOL} ${formatCurrency(netPay)}`, pageWidth - margin - 8, y + 7, { width: 160, align: 'right' });
-  y += 36;
+  doc.text('NETPAY', margin + 8, y + 6, { width: 120 });
+  doc.text(`${CURRENCY_SYMBOL} ${formatCurrency(netPay)}`, pageWidth - margin - 188, y + 6, { width: 180, align: 'right' });
+  y += 28;
+  doc.font('Helvetica-Oblique').fontSize(8.5).fillColor('#333333');
+  doc.text(`In words: ${numberToIndianWords(netPay)}`, margin, y, { width: innerW });
+  y += 16;
 
   // ---- Notes (PF / ESIC computation rules) ----
   if (notes && String(notes).trim()) {

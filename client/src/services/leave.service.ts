@@ -253,4 +253,10 @@ export const leaveService = {
     const { data } = await api.post('/leaves/accrual/monthly');
     return data;
   },
+
+  // Year-end carry-forward
+  async runCarryForward(fromYear: number, toYear: number, maxCarryForward: number): Promise<{ fromYear: number; toYear: number; recordsUpdated: number; totalDaysCarried: number }> {
+    const { data } = await api.post('/leaves/carry-forward', { fromYear, toYear, maxCarryForward });
+    return data;
+  },
 };

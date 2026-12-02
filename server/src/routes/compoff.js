@@ -13,8 +13,12 @@ const PAGE_SIZE = 20;
 
 const updatePolicySchema = z.object({
   isEnabled: z.boolean().optional(),
+  expiryMonths: z.coerce.number().int().positive().optional().nullable(),
+  minWorkedHours: z.coerce.number().min(0).optional().nullable(),
+  maxDaysPerMonth: z.coerce.number().int().positive().optional().nullable(),
+  // Back-compat aliases
   creditExpiryMonths: z.coerce.number().int().positive().optional().nullable(),
-  minWorkingMinutes: z.coerce.number().int().positive().optional().nullable(),
+  minWorkingMinutes: z.coerce.number().min(0).optional().nullable(),
   maxCreditsPerMonth: z.coerce.number().int().positive().optional().nullable(),
   applicableOnWeekends: z.boolean().optional(),
   applicableOnHolidays: z.boolean().optional(),
@@ -271,7 +275,7 @@ router.get('/compoff/leaves/:id', authenticate, async (req, res, next) => {
 router.post('/compoff/leaves/:id/cancel', authenticate, async (req, res, next) => {
   try {
     const prismaClient = getPrisma();
-    const profile = prismaClient.employeeProfile.findUnique({
+    const profile = await prismaClient.employeeProfile.findUnique({
       where: { userId: req.user.id },
       select: { id: true },
     });
@@ -279,7 +283,7 @@ router.post('/compoff/leaves/:id/cancel', authenticate, async (req, res, next) =
       return res.status(404).json({ message: 'Employee profile not found.' });
     }
 
-    const leave = prismaClient.compOffLeave.findUnique({
+    const leave = await prismaClient.compOffLeave.findUnique({
       where: { id: req.params.id },
     });
     if (!leave) {

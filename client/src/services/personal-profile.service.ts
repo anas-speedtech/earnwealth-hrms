@@ -8,6 +8,7 @@ export interface PersonalProfile {
   emergencyContact: string;
   personalEmail: string;
   anniversaryDate: string;
+  gender?: '' | 'MALE' | 'FEMALE';
 }
 
 export const personalProfileService = {

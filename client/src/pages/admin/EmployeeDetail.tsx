@@ -22,6 +22,7 @@ const PERSONAL_PROFILE_EMPTY: PersonalProfileData = {
   emergencyContact: '',
   personalEmail: '',
   anniversaryDate: '',
+  gender: '',
 };
 
 const ROLES_THAT_CAN_EDIT = ['SUPER_ADMIN', 'HR_ADMIN'];
@@ -282,6 +283,16 @@ function PersonalTab({ employeeId, canEdit }: { employeeId: string; canEdit: boo
                 className="w-full rounded-lg border border-slate-200 bg-white px-3.5 py-2 text-[13px] shadow-sm outline-none focus:border-cyan-500 focus:ring-4 focus:ring-cyan-500/10" />
             </div>
             <EditableDate label="Date of Birth" value={draft.dateOfBirth} onChange={(v) => update('dateOfBirth', v)} />
+            <EditableSelect
+              label="Gender"
+              value={draft.gender || ''}
+              onChange={(v) => update('gender', v)}
+              noneLabel="Not set"
+              options={[
+                { value: 'MALE', label: 'Male' },
+                { value: 'FEMALE', label: 'Female' },
+              ]}
+            />
             <EditableDate label="Anniversary Date" value={draft.anniversaryDate} onChange={(v) => update('anniversaryDate', v)} />
             <EditableField label="Emergency Contact" value={draft.emergencyContact} onChange={(v) => update('emergencyContact', v)} />
             <EditableField label="Personal Email" value={draft.personalEmail} onChange={(v) => update('personalEmail', v)} type="email" />
@@ -295,6 +306,7 @@ function PersonalTab({ employeeId, canEdit }: { employeeId: string; canEdit: boo
         <div className="grid grid-cols-1 gap-5 md:grid-cols-2">
           <div className="md:col-span-2"><ReadField label="Address" value={personal?.address || '—'} /></div>
           <ReadField label="Date of Birth" value={personal?.dateOfBirth ? formatDate(personal.dateOfBirth) : '—'} />
+          <ReadField label="Gender" value={personal?.gender === 'MALE' ? 'Male' : personal?.gender === 'FEMALE' ? 'Female' : '—'} />
           <ReadField label="Anniversary Date" value={personal?.anniversaryDate ? formatDate(personal.anniversaryDate) : '—'} />
           <ReadField label="Emergency Contact" value={personal?.emergencyContact || '—'} />
           <ReadField label="Personal Email" value={personal?.personalEmail || '—'} />
@@ -383,6 +395,7 @@ function OfficialTab({
   const setField = (patch: Partial<EmployeeRecord>) => setEmployee((p) => (p ? { ...p, ...patch } : p));
 
   return (
+    <div className="space-y-5">
     <Card
       title="Official Details"
       subtitle={`Joining, designation, department & reporting — ${employee.email}`}
@@ -475,6 +488,123 @@ function OfficialTab({
         </div>
       )}
     </Card>
+
+    {canEdit && (
+      <OffboardingFnfCard
+        employeeId={employee.id}
+        employeeName={`${employee.firstName} ${employee.lastName}`.trim()}
+        isActive={employee.accountStatus === 'ACTIVE'}
+        onOffboarded={() => setEmployee({ ...employee, accountStatus: 'INACTIVE' })}
+      />
+    )}
+    </div>
+  );
+}
+
+function OffboardingFnfCard({
+  employeeId,
+  employeeName,
+  isActive,
+  onOffboarded,
+}: {
+  employeeId: string;
+  employeeName: string;
+  isActive: boolean;
+  onOffboarded: () => void;
+}) {
+  const [lwd, setLwd] = useState(new Date().toISOString().slice(0, 10));
+  const [reason, setReason] = useState('');
+  const [preview, setPreview] = useState<Awaited<ReturnType<typeof payrollService.getFnfPreview>> | null>(null);
+  const [loadingPreview, setLoadingPreview] = useState(false);
+  const [offboarding, setOffboarding] = useState(false);
+  const [confirmOpen, setConfirmOpen] = useState(false);
+
+  const runPreview = async () => {
+    if (!lwd) { toast.error('Select a Last Working Date.'); return; }
+    setLoadingPreview(true);
+    try {
+      setPreview(await payrollService.getFnfPreview(employeeId, lwd));
+    } catch {
+      toast.error('Could not calculate F&F settlement preview.');
+    } finally {
+      setLoadingPreview(false);
+    }
+  };
+
+  const handleOffboard = async () => {
+    setOffboarding(true);
+    try {
+      await payrollService.offboardEmployee(employeeId, { lastWorkingDate: lwd, reason });
+      toast.success(`${employeeName} has been offboarded and deactivated.`);
+      setConfirmOpen(false);
+      onOffboarded();
+    } catch {
+      toast.error('Could not complete offboarding.');
+    } finally {
+      setOffboarding(false);
+    }
+  };
+
+  return (
+    <Card
+      title="Offboarding & Full & Final (F&F) Settlement"
+      subtitle="Calculate pro-rata salary, paid leave encashment, and loan recovery as of Last Working Date."
+    >
+      <div className="space-y-4">
+        <div className="flex flex-wrap items-end gap-4">
+          <div>
+            <label className="mb-1.5 block text-[12px] font-medium text-slate-600">Last Working Date</label>
+            <input type="date" value={lwd} onChange={(e) => setLwd(e.target.value)} className={fieldInputClass} />
+          </div>
+          <div className="flex-1 min-w-[200px]">
+            <label className="mb-1.5 block text-[12px] font-medium text-slate-600">Exit Reason (optional)</label>
+            <input value={reason} onChange={(e) => setReason(e.target.value)} placeholder="e.g. Resignation, End of contract" className={fieldInputClass} />
+          </div>
+          <Button variant="secondary" onClick={runPreview} isLoading={loadingPreview}>
+            Preview F&amp;F
+          </Button>
+        </div>
+
+        {preview && (
+          <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-4">
+            <div className="grid grid-cols-2 gap-4 sm:grid-cols-4 text-[13px]">
+              <div>
+                <p className="text-[11px] font-semibold uppercase text-slate-400">Pro-Rata Salary ({preview.proRataDays}/{preview.daysInMonth}d)</p>
+                <p className="mt-0.5 font-bold text-slate-900">{inr(preview.proRataSalary)}</p>
+              </div>
+              <div>
+                <p className="text-[11px] font-semibold uppercase text-slate-400">Leave Encashment ({preview.unusedPaidLeaveDays}d)</p>
+                <p className="mt-0.5 font-bold text-emerald-700">{inr(preview.leaveEncashment)}</p>
+              </div>
+              <div>
+                <p className="text-[11px] font-semibold uppercase text-slate-400">Loan / Advance Recovery</p>
+                <p className="mt-0.5 font-bold text-red-600">− {inr(preview.outstandingLoans)}</p>
+              </div>
+              <div>
+                <p className="text-[11px] font-semibold uppercase text-slate-400">Net F&amp;F Payable</p>
+                <p className="mt-0.5 text-[15px] font-bold text-slate-900">{inr(preview.netFnfPayable)}</p>
+              </div>
+            </div>
+
+            {isActive && (
+              <div className="mt-4 flex items-center justify-end gap-3 border-t border-slate-200 pt-3">
+                {!confirmOpen ? (
+                  <Button size="sm" variant="secondary" onClick={() => setConfirmOpen(true)}>
+                    Complete Offboarding &amp; Deactivate
+                  </Button>
+                ) : (
+                  <>
+                    <span className="text-xs text-red-600 font-medium">Deactivate {employeeName} &amp; log F&amp;F?</span>
+                    <Button size="sm" onClick={handleOffboard} isLoading={offboarding}>Confirm Offboarding</Button>
+                    <Button size="sm" variant="secondary" onClick={() => setConfirmOpen(false)}>Cancel</Button>
+                  </>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+    </Card>
   );
 }
 
@@ -490,22 +620,6 @@ function PfEsiTab({ employeeId, canEdit }: { employeeId: string; canEdit: boolea
   const [esicNumber, setEsicNumber] = useState('');
   const [pan, setPan] = useState('');
 
-  // ---- Professional Tax fields (same statutory-profile record) ----
-  const [pt, setPt] = useState({
-    stateCode: '',
-    workLocation: '',
-    gender: '' as '' | 'MALE' | 'FEMALE',
-    ptApplicable: true,
-    ptCategory: '' as '' | 'MALE' | 'FEMALE',
-    ptExempt: false,
-    ptExemptionCategory: '',
-    ptExemptionValidFrom: '',
-    ptExemptionValidUntil: '',
-    ptExemptionDocument: '',
-    ptExemptionStatus: '' as '' | 'PENDING' | 'APPROVED' | 'REJECTED',
-  });
-  const [ptSaving, setPtSaving] = useState(false);
-
   useEffect(() => {
     let mounted = true;
     payrollService.getEmployeePayrollProfile(employeeId)
@@ -518,51 +632,12 @@ function PfEsiTab({ employeeId, canEdit }: { employeeId: string; canEdit: boolea
           setUan(p.uan || '');
           setEsicNumber(p.esicNumber || '');
           setPan(p.pan || '');
-          setPt({
-            stateCode: p.stateCode || '',
-            workLocation: p.workLocation || '',
-            gender: p.gender || '',
-            ptApplicable: p.ptApplicable !== false,
-            ptCategory: p.ptCategory || '',
-            ptExempt: Boolean(p.ptExempt),
-            ptExemptionCategory: p.ptExemptionCategory || '',
-            ptExemptionValidFrom: p.ptExemptionValidFrom ? String(p.ptExemptionValidFrom).slice(0, 10) : '',
-            ptExemptionValidUntil: p.ptExemptionValidUntil ? String(p.ptExemptionValidUntil).slice(0, 10) : '',
-            ptExemptionDocument: p.ptExemptionDocument || '',
-            ptExemptionStatus: p.ptExemptionStatus || '',
-          });
         }
       })
       .catch(() => { if (mounted) setProfile(null); })
       .finally(() => { if (mounted) setLoading(false); });
     return () => { mounted = false; };
   }, [employeeId]);
-
-  const savePT = async () => {
-    setPtSaving(true);
-    try {
-      const payload: Partial<EmployeePayrollProfile> = {
-        stateCode: pt.stateCode.trim() || null,
-        workLocation: pt.workLocation.trim() || null,
-        gender: pt.gender || null,
-        ptApplicable: pt.ptApplicable,
-        ptCategory: pt.ptCategory || null,
-        ptExempt: pt.ptExempt,
-        ptExemptionCategory: pt.ptExemptionCategory.trim() || null,
-        ptExemptionValidFrom: pt.ptExemptionValidFrom || null,
-        ptExemptionValidUntil: pt.ptExemptionValidUntil || null,
-        ptExemptionDocument: pt.ptExemptionDocument.trim() || null,
-        ptExemptionStatus: pt.ptExemptionStatus || null,
-      };
-      const saved = await payrollService.saveEmployeePayrollProfile(employeeId, payload);
-      setProfile(saved);
-      toast.success('Professional Tax details saved.');
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'Could not save Professional Tax details.');
-    } finally {
-      setPtSaving(false);
-    }
-  };
 
   const save = async () => {
     setSaving(true);
@@ -584,8 +659,6 @@ function PfEsiTab({ employeeId, canEdit }: { employeeId: string; canEdit: boolea
   };
 
   if (loading) return <div className="py-10 text-center text-[13px] text-slate-500"><Loader2 size={16} className="mr-2 inline animate-spin" />Loading PF / ESI details…</div>;
-
-  const setP = (patch: Partial<typeof pt>) => setPt((prev) => ({ ...prev, ...patch }));
 
   return (
     <div className="space-y-5">
@@ -641,99 +714,6 @@ function PfEsiTab({ employeeId, canEdit }: { employeeId: string; canEdit: boolea
         )}
       </div>
     </Card>
-
-    {/* Professional Tax — state- & category-specific slabs / exemption */}
-    <Card
-      title="Professional Tax"
-      subtitle="State-specific, slab-based deduction. Work state selects the slabs; category (male/female) is set explicitly, never inferred."
-      action={canEdit && <Button size="sm" onClick={savePT} disabled={ptSaving} isLoading={ptSaving}>{ptSaving ? 'Saving…' : 'Save PT'}</Button>}
-    >
-      <div className="space-y-4">
-        <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
-          <div>
-            <label className="mb-1.5 block text-[12px] font-medium text-slate-600">Work State</label>
-            <input value={pt.stateCode} onChange={(e) => setP({ stateCode: e.target.value.toUpperCase().slice(0, 10) })} disabled={!canEdit}
-              placeholder="e.g. MH" className={`${fieldInputClass} font-mono`} />
-          </div>
-          <div>
-            <label className="mb-1.5 block text-[12px] font-medium text-slate-600">Work Location</label>
-            <input value={pt.workLocation} onChange={(e) => setP({ workLocation: e.target.value })} disabled={!canEdit}
-              placeholder="City / office" className={fieldInputClass} />
-          </div>
-          <div>
-            <label className="mb-1.5 block text-[12px] font-medium text-slate-600">Gender (drives category if not explicit)</label>
-            <select value={pt.gender} onChange={(e) => setP({ gender: e.target.value as '' | 'MALE' | 'FEMALE' })} disabled={!canEdit} className={fieldInputClass}>
-              <option value="">Not set</option>
-              <option value="MALE">Male</option>
-              <option value="FEMALE">Female</option>
-            </select>
-          </div>
-        </div>
-
-        <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
-          <label className="flex items-center gap-2 text-[13px] text-slate-700">
-            <input type="checkbox" checked={pt.ptApplicable} onChange={(e) => setP({ ptApplicable: e.target.checked })} disabled={!canEdit}
-              className="h-4 w-4 rounded border-slate-300 text-cyan-600 focus:ring-cyan-500" />
-            <span className="font-medium">PT applicable</span>
-          </label>
-          <div>
-            <label className="mb-1.5 block text-[12px] font-medium text-slate-600">Statutory category (explicit; overrides gender)</label>
-            <select value={pt.ptCategory} onChange={(e) => setP({ ptCategory: e.target.value as '' | 'MALE' | 'FEMALE' })} disabled={!canEdit} className={fieldInputClass}>
-              <option value="">Not set</option>
-              <option value="MALE">Male</option>
-              <option value="FEMALE">Female</option>
-            </select>
-          </div>
-          <p className="text-[11px] leading-relaxed text-slate-400">
-            If no work state is set, PT is skipped (0) — never assumed. If no category is set, PT is 0 with a
-            skip flag. Both must be maintained for the slabs to apply.
-          </p>
-        </div>
-
-        <div className="rounded-xl border border-slate-100 bg-slate-50/60 p-4">
-          <div className="mb-3 flex items-center gap-3">
-            <label className="flex items-center gap-2 text-[13px] text-slate-700">
-              <input type="checkbox" checked={pt.ptExempt} onChange={(e) => setP({ ptExempt: e.target.checked })} disabled={!canEdit}
-                className="h-4 w-4 rounded border-slate-300 text-cyan-600 focus:ring-cyan-500" />
-              <span className="font-medium">PT exemption applicable</span>
-            </label>
-            <span className="text-[11px] text-slate-400">Only an APPROVED exemption inside its window affects payroll.</span>
-          </div>
-          <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
-            <div>
-              <label className="mb-1.5 block text-[12px] font-medium text-slate-600">Exemption category / legal provision</label>
-              <input value={pt.ptExemptionCategory} onChange={(e) => setP({ ptExemptionCategory: e.target.value })} disabled={!canEdit}
-                placeholder="e.g. GOVERNMENT_SALARY_EMPLOYEE" className={fieldInputClass} />
-            </div>
-            <div>
-              <label className="mb-1.5 block text-[12px] font-medium text-slate-600">Valid from</label>
-              <input type="date" value={pt.ptExemptionValidFrom} onChange={(e) => setP({ ptExemptionValidFrom: e.target.value })} disabled={!canEdit}
-                className={fieldInputClass} />
-            </div>
-            <div>
-              <label className="mb-1.5 block text-[12px] font-medium text-slate-600">Valid until</label>
-              <input type="date" value={pt.ptExemptionValidUntil} onChange={(e) => setP({ ptExemptionValidUntil: e.target.value })} disabled={!canEdit}
-                className={fieldInputClass} />
-            </div>
-            <div>
-              <label className="mb-1.5 block text-[12px] font-medium text-slate-600">Supporting document / reference</label>
-              <input value={pt.ptExemptionDocument} onChange={(e) => setP({ ptExemptionDocument: e.target.value })} disabled={!canEdit}
-                placeholder="Challan / certificate ref" className={fieldInputClass} />
-            </div>
-            <div>
-              <label className="mb-1.5 block text-[12px] font-medium text-slate-600">Approval status</label>
-              <select value={pt.ptExemptionStatus} onChange={(e) => setP({ ptExemptionStatus: e.target.value as '' | 'PENDING' | 'APPROVED' | 'REJECTED' })} disabled={!canEdit}
-                className={fieldInputClass}>
-                <option value="">Not set</option>
-                <option value="PENDING">Pending</option>
-                <option value="APPROVED">Approved</option>
-                <option value="REJECTED">Rejected</option>
-              </select>
-            </div>
-          </div>
-        </div>
-      </div>
-    </Card>
     </div>
   );
 }
@@ -754,32 +734,72 @@ interface TeamSalaryRow {
 }
 
 interface CtcSummary {
-  monthlyCTC: number;
-  annualCTC: number;
   grossMonthly: number;
   grossAnnual: number;
   deductionsMonthly: number;
   deductionsAnnual: number;
-  netMonthly: number;
-  netAnnual: number;
+  employerMonthly: number;
+  employerAnnual: number;
+  takeHomeMonthly: number;
+  takeHomeAnnual: number;
 }
 
 const round2 = (n: number) => Math.round((Number(n) || 0) * 100) / 100;
 
+function isEmployerContributionRow(r: { code: string; name: string }): boolean {
+  const code = String(r.code || '').toUpperCase();
+  const name = String(r.name || '');
+  return /employer/i.test(name) || /_ER$/.test(code) || /EMPLOYER/.test(code);
+}
+
+function getSalaryRowOrderRank(r: { code: string; name: string; type: string }): number {
+  const code = String(r.code || '').toUpperCase();
+  const name = String(r.name || '');
+  const type = String(r.type || '').toUpperCase();
+  const isEmployer = isEmployerContributionRow(r);
+  if (type === 'EARNING' && !isEmployer) {
+    if (code === 'BASIC' || /^basic/i.test(name)) return 10;
+    if (code === 'HRA' || /house rent/i.test(name)) return 20;
+    if (code === 'DA' || /dearness/i.test(name)) return 30;
+    if (['SPL', 'SA'].includes(code) || /special allowance/i.test(name)) return 90;
+    return 50;
+  }
+  if (!isEmployer) {
+    if (['PF', 'EPF', 'EPF@25K'].includes(code) || /provident fund/i.test(name)) return 110;
+    if (['ESI', 'ESIC', 'ESI_EMP'].includes(code) || /esi/i.test(name)) return 120;
+    if (code === 'PT' || /professional tax/i.test(name)) return 130;
+    if (code === 'TDS' || /tax deducted/i.test(name)) return 140;
+    return 150;
+  }
+  if (/provident fund|pf/i.test(name) || /PF/.test(code)) return 210;
+  if (/esi/i.test(name) || /ESI/.test(code)) return 220;
+  return 250;
+}
+
+function sortTeamSalaryRows(list: TeamSalaryRow[]): TeamSalaryRow[] {
+  return [...list].sort((a, b) => getSalaryRowOrderRank(a) - getSalaryRowOrderRank(b));
+}
+
 function computeSummaryFromRows(selectedRows: TeamSalaryRow[]): CtcSummary {
-  const grossMonthly = round2(selectedRows.filter((r) => r.type === 'EARNING').reduce((s, r) => s + r.monthly, 0));
-  const deductionsMonthly = round2(selectedRows.filter((r) => r.type === 'DEDUCTION').reduce((s, r) => s + r.monthly, 0));
-  const netMonthly = round2(grossMonthly - deductionsMonthly);
-  const monthlyCTC = grossMonthly;
+  const grossMonthly = round2(
+    selectedRows.filter((r) => r.type === 'EARNING' && !isEmployerContributionRow(r)).reduce((s, r) => s + r.monthly, 0)
+  );
+  const employerMonthly = round2(
+    selectedRows.filter((r) => isEmployerContributionRow(r)).reduce((s, r) => s + r.monthly, 0)
+  );
+  const deductionsMonthly = round2(
+    selectedRows.filter((r) => r.type === 'DEDUCTION' && !isEmployerContributionRow(r)).reduce((s, r) => s + r.monthly, 0)
+  );
+  const takeHomeMonthly = round2(grossMonthly - deductionsMonthly);
   return {
-    monthlyCTC,
-    annualCTC: round2(monthlyCTC * 12),
     grossMonthly,
     grossAnnual: round2(grossMonthly * 12),
     deductionsMonthly,
     deductionsAnnual: round2(deductionsMonthly * 12),
-    netMonthly,
-    netAnnual: round2(netMonthly * 12),
+    employerMonthly,
+    employerAnnual: round2(employerMonthly * 12),
+    takeHomeMonthly,
+    takeHomeAnnual: round2(takeHomeMonthly * 12),
   };
 }
 
@@ -877,15 +897,11 @@ function SalaryTab({ employeeId, employeeName, canEdit }: { employeeId: string; 
             });
           }
 
-          setRows(merged);
-          const selectedSaved = merged.filter((r) => r.selected);
+          const sortedMerged = sortTeamSalaryRows(merged);
+          setRows(sortedMerged);
+          const selectedSaved = sortedMerged.filter((r) => r.selected);
           if (selectedSaved.length > 0) {
-            const summary = computeSummaryFromRows(selectedSaved);
-            setCtcSummary({
-              ...summary,
-              monthlyCTC: mCtc > 0 ? mCtc : summary.monthlyCTC,
-              annualCTC: mCtc > 0 ? round2(mCtc * 12) : summary.annualCTC,
-            });
+            setCtcSummary(computeSummaryFromRows(selectedSaved));
           }
         }
       })
@@ -907,18 +923,20 @@ function SalaryTab({ employeeId, employeeName, canEdit }: { employeeId: string; 
         return;
       }
       setRows(
-        payheads.map((p) => ({
-          code: p.code,
-          name: p.name,
-          type: p.type,
-          formula: p.formula || '',
-          selected: false,
-          monthly: 0,
-          annual: 0,
-          manualInput: '',
-          calculated: false,
-          calculating: false,
-        }))
+        sortTeamSalaryRows(
+          payheads.map((p) => ({
+            code: p.code,
+            name: p.name,
+            type: p.type,
+            formula: p.formula || '',
+            selected: false,
+            monthly: 0,
+            annual: 0,
+            manualInput: '',
+            calculated: false,
+            calculating: false,
+          }))
+        )
       );
       setCtcSummary(null);
       toast.success(`Loaded ${payheads.length} salary component${payheads.length === 1 ? '' : 's'}. Select required components and calculate each row.`);
@@ -1035,10 +1053,7 @@ function SalaryTab({ employeeId, employeeName, canEdit }: { employeeId: string; 
     }
     const summary = computeSummaryFromRows(selectedRows);
     setCtcSummary(summary);
-    if (!annualCtc || Number(annualCtc) <= 0) {
-      setAnnualCtc(String(summary.annualCTC));
-    }
-    toast.success('Monthly & Annual CTC calculated.');
+    toast.success('Gross & Take-Home salary calculated.');
   };
 
   const saveAndFreeze = async () => {
@@ -1051,11 +1066,16 @@ function SalaryTab({ employeeId, employeeName, canEdit }: { employeeId: string; 
       toast.error('No calculated components to save.');
       return;
     }
+    const monthlyCtcToSave = monthlyCtcInput > 0 ? monthlyCtcInput : round2(ctcSummary.grossMonthly + ctcSummary.employerMonthly);
+    if (monthlyCtcToSave <= 0) {
+      toast.error('Enter a valid Annual CTC before saving.');
+      return;
+    }
     setSaving(true);
     setNote(null);
     try {
       const saved = await payrollService.saveAndFreezeSalaryStructure(employeeId, {
-        monthlyCTC: ctcSummary.monthlyCTC,
+        monthlyCTC: monthlyCtcToSave,
         freeze: true,
         components: selectedRows.map((r) => ({
           code: r.code,
@@ -1068,8 +1088,7 @@ function SalaryTab({ employeeId, employeeName, canEdit }: { employeeId: string; 
       setStructureId(saved.id);
       setIsFrozen(true);
       setFrozenAt(saved.frozenAt || new Date().toISOString());
-      setRows(selectedRows);
-      setAnnualCtc(String(round2(Number(saved.monthlyCTC) * 12)));
+      setRows(sortTeamSalaryRows(selectedRows));
       toast.success(`Salary structure saved and frozen for ${employeeName}.`);
     } catch (err) {
       const msg = (err as { response?: { data?: { error?: { message?: string } } } })?.response?.data?.error?.message || 'Could not save and freeze the salary structure.';
@@ -1116,7 +1135,7 @@ function SalaryTab({ employeeId, employeeName, canEdit }: { employeeId: string; 
         for (const r of prev) {
           if (!seen.has(r.code.toUpperCase())) next.push(r);
         }
-        return next;
+        return sortTeamSalaryRows(next);
       });
       toast.success('Salary structure enabled for modification.');
     } catch (err) {
@@ -1130,8 +1149,7 @@ function SalaryTab({ employeeId, employeeName, canEdit }: { employeeId: string; 
 
   const allSelected = rows.length > 0 && rows.every((r) => r.selected);
   const selectedCount = rows.filter((r) => r.selected).length;
-  const difference =
-    ctcSummary && monthlyCtcInput > 0 ? round2(monthlyCtcInput - ctcSummary.monthlyCTC) : 0;
+  const annualCtcDisplay = Number(annualCtc) > 0 ? round2(Number(annualCtc)) : 0;
 
   if (initialLoading) {
     return (
@@ -1184,7 +1202,7 @@ function SalaryTab({ employeeId, employeeName, canEdit }: { employeeId: string; 
           <div>
             <label className="mb-1.5 block text-[12px] font-medium text-slate-600">Monthly CTC</label>
             <div className="rounded-lg bg-slate-50 px-3.5 py-2 text-[13px] font-medium text-slate-700 ring-1 ring-inset ring-slate-200">
-              {inr(ctcSummary ? ctcSummary.monthlyCTC : monthlyCtcInput)}
+              {inr(monthlyCtcInput)}
             </div>
           </div>
           <div className="flex flex-wrap gap-2">
@@ -1246,10 +1264,14 @@ function SalaryTab({ employeeId, employeeName, canEdit }: { employeeId: string; 
                         {r.name}
                         <span
                           className={`ml-2 rounded-full px-1.5 py-0.5 text-[10px] font-medium ${
-                            r.type === 'EARNING' ? 'bg-emerald-50 text-emerald-700' : 'bg-red-50 text-red-700'
+                            isEmployerContributionRow(r)
+                              ? 'bg-indigo-50 text-indigo-700'
+                              : r.type === 'EARNING'
+                                ? 'bg-emerald-50 text-emerald-700'
+                                : 'bg-red-50 text-red-700'
                           }`}
                         >
-                          {r.type}
+                          {isEmployerContributionRow(r) ? 'EMPLOYER' : r.type}
                         </span>
                       </td>
                       <td className="px-4 py-2.5 font-mono text-[12px] text-slate-500">{r.formula || 'Fixed / Statutory'}</td>
@@ -1289,11 +1311,12 @@ function SalaryTab({ employeeId, employeeName, canEdit }: { employeeId: string; 
                     <tr>
                       <td className="px-4 py-2.5" colSpan={3}>
                         <span className="font-semibold text-slate-700">
-                          Totals — gross {inr(ctcSummary.grossMonthly)}/m · deductions {inr(ctcSummary.deductionsMonthly)}/m
+                          Gross {inr(ctcSummary.grossMonthly)}/m · Deductions {inr(ctcSummary.deductionsMonthly)}/m
+                          {ctcSummary.employerMonthly > 0 && ` · Company Contribution ${inr(ctcSummary.employerMonthly)}/m`}
                         </span>
                       </td>
-                      <td className="px-4 py-2.5 text-right font-bold text-slate-900">{inr(ctcSummary.netMonthly)}</td>
-                      <td className="px-4 py-2.5 text-right font-bold text-slate-900">{inr(ctcSummary.netAnnual)}</td>
+                      <td className="px-4 py-2.5 text-right font-bold text-slate-900">{inr(ctcSummary.takeHomeMonthly)}</td>
+                      <td className="px-4 py-2.5 text-right font-bold text-slate-900">{inr(ctcSummary.takeHomeAnnual)}</td>
                       <td className="px-4 py-2.5" />
                     </tr>
                   </tfoot>
@@ -1304,24 +1327,34 @@ function SalaryTab({ employeeId, employeeName, canEdit }: { employeeId: string; 
             {ctcSummary && (
               <div className="mt-4 grid grid-cols-2 gap-4 rounded-xl border border-slate-200/80 bg-slate-50/70 p-4 sm:grid-cols-4">
                 <div>
-                  <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-400">Monthly CTC</p>
-                  <p className="mt-0.5 text-[16px] font-bold text-slate-900">{inr(ctcSummary.monthlyCTC)}</p>
+                  <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-400">Monthly / Annual CTC</p>
+                  <p className="mt-0.5 text-[15px] font-bold text-slate-900">
+                    {inr(monthlyCtcInput)} / {inr(annualCtcDisplay)}
+                  </p>
+                  <p className="mt-0.5 text-[11px] text-slate-400">Includes company &amp; employee contributions</p>
                 </div>
                 <div>
-                  <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-400">Annual CTC</p>
-                  <p className="mt-0.5 text-[16px] font-bold text-slate-900">{inr(ctcSummary.annualCTC)}</p>
-                </div>
-                <div>
-                  <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-400">Net Monthly / Annual</p>
-                  <p className="mt-0.5 text-[14px] font-semibold text-emerald-700">
-                    {inr(ctcSummary.netMonthly)} / {inr(ctcSummary.netAnnual)}
+                  <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-400">Gross Salary (M / A)</p>
+                  <p className="mt-0.5 text-[15px] font-bold text-slate-900">
+                    {inr(ctcSummary.grossMonthly)} / {inr(ctcSummary.grossAnnual)}
                   </p>
                 </div>
                 <div>
-                  <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-400">Difference (CTC − components)</p>
-                  <p className={`mt-0.5 text-[15px] font-bold ${Math.abs(difference) < 0.01 ? 'text-emerald-600' : 'text-amber-600'}`}>
-                    {inr(difference)}
+                  <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-400">Take-Home Salary (M / A)</p>
+                  <p className="mt-0.5 text-[15px] font-bold text-emerald-700">
+                    {inr(ctcSummary.takeHomeMonthly)} / {inr(ctcSummary.takeHomeAnnual)}
                   </p>
+                </div>
+                <div>
+                  <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-400">Contributions / Deductions</p>
+                  <p className="mt-0.5 text-[13px] font-semibold text-slate-700">
+                    Employee: {inr(ctcSummary.deductionsMonthly)}/m
+                  </p>
+                  {ctcSummary.employerMonthly > 0 && (
+                    <p className="text-[12px] text-indigo-600">
+                      Company: {inr(ctcSummary.employerMonthly)}/m
+                    </p>
+                  )}
                 </div>
               </div>
             )}
