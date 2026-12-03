@@ -1267,12 +1267,46 @@ class PayrollService {
       values.ESI_ER = solved.emrESI;
     }
     if (currentValues && typeof currentValues === 'object') {
+      let calculatedPfEmp = null;
+      let calculatedPfEr = null;
+      let calculatedEsiEmp = null;
+      let calculatedEsiEr = null;
+      let calculatedEarningsSum = 0;
+
       for (const [k, v] of Object.entries(currentValues)) {
         const num = Number(v);
-        if (Number.isFinite(num)) {
-          values[String(k).toUpperCase()] = num;
-          values[PayrollFormulaEngine.identifierFor(k)] = num;
+        if (!Number.isFinite(num)) continue;
+        const ku = String(k).toUpperCase();
+        values[ku] = num;
+        values[PayrollFormulaEngine.identifierFor(k)] = num;
+
+        const isPf = /PF|EPF/.test(ku);
+        const isEsi = /ESI/.test(ku);
+        const isEmployer = /_ER$|EMPLOYER|2$/.test(ku);
+        const isDeductionCode = isPf || isEsi || ku === 'PT' || ku === 'TDS' || ku === 'GROSS' || ku === 'CTC';
+
+        if (isPf) {
+          if (isEmployer) calculatedPfEr = num;
+          else calculatedPfEmp = num;
+        } else if (isEsi) {
+          if (isEmployer) calculatedEsiEr = num;
+          else calculatedEsiEmp = num;
+        } else if (!isDeductionCode) {
+          calculatedEarningsSum += num;
         }
+      }
+
+      // Bind actual calculated PF / ESI rows (e.g. EPF@25K = 3000) to PF / PF_ER / ESI / ESI_ER
+      // so formulas like "CTC-Basic-HRA-PF" use the exact selected PF rather than a fallback estimate.
+      if (calculatedPfEr !== null) values.PF_ER = calculatedPfEr;
+      if (calculatedPfEmp !== null) values.PF = calculatedPfEmp;
+      else if (calculatedPfEr !== null) values.PF = calculatedPfEr;
+
+      if (calculatedEsiEr !== null) values.ESI_ER = calculatedEsiEr;
+      if (calculatedEsiEmp !== null) values.ESI = calculatedEsiEmp;
+
+      if (calculatedEarningsSum > 0 && !('GROSS' in currentValues)) {
+        values.GROSS = round(calculatedEarningsSum);
       }
     }
 
