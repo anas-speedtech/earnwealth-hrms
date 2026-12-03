@@ -471,17 +471,8 @@ class AttendanceService {
       // "now") becomes the floor: the employee may keep/correct it, but not
       // backdate further. Punch-out stays floored at "now" — no pre-entering.
       const nowHhmm = `${String(istNow.getUTCHours()).padStart(2, '0')}:${String(istNow.getUTCMinutes()).padStart(2, '0')}`;
-      const existingIn = await prisma.$queryRawUnsafe(
-        `SELECT MIN(SUBSTRING(punchTime, 12, 5)) AS t FROM attendance_logs
-         WHERE employeeId = ? AND source = 'MANUAL' AND status = 'IN' AND punchTime >= ? AND punchTime <= ?`,
-        profileId,
-        dayStart,
-        dayEnd
-      );
-      const recordedIn = existingIn && existingIn[0] && existingIn[0].t;
-      const inFloor = recordedIn && recordedIn < nowHhmm ? recordedIn : nowHhmm;
-      if (punchIn < inFloor) {
-        throw new AppError(AppErrorCodes.INVALID_INPUT, 'Punch-in time cannot be in the past.', 400);
+      if (punchIn > nowHhmm) {
+        throw new AppError(AppErrorCodes.INVALID_INPUT, 'Punch-in time cannot be in the future.', 400);
       }
       if (punchOut && punchOut > nowHhmm) {
         throw new AppError(AppErrorCodes.INVALID_INPUT, 'Punch-out time cannot be in the future.', 400);
@@ -575,6 +566,68 @@ class AttendanceService {
    * so the HR multi-employee view stays cheap; returns an array aligned to
    * row.days (index 0 = day 1 of the month).
    */
+  /**
+   * 1-click live IST Punch In / Punch Out for today.
+   * Allowed for standing WFH-allocated employees (and employees with an
+   * approved WFH request for today). Always stamps live server IST time so
+   * employees cannot backdate or pre-date punches.
+   */
+  static async selfPunchNow(reqUser, action) {
+    const act = String(action || '').trim().toUpperCase();
+    if (!['IN', 'OUT'].includes(act)) {
+      throw new AppError(AppErrorCodes.INVALID_INPUT, "Action must be 'IN' or 'OUT'.", 400);
+    }
+    const prisma = this.getPrisma();
+    const { WFHAllocationService } = require('./wfh-allocation.service');
+    const profileId = await this.resolveTargetEmployee(reqUser, reqUser.id);
+
+    const istNow = new Date(Date.now() + 5.5 * 3600 * 1000);
+    const todayKey = istNow.toISOString().slice(0, 10);
+    const nowHhmm = `${String(istNow.getUTCHours()).padStart(2, '0')}:${String(istNow.getUTCMinutes()).padStart(2, '0')}`;
+    const dayStart = this.istDayRange(todayKey, false);
+    const dayEnd = this.istDayRange(todayKey, true);
+
+    const wfhAllocated = await WFHAllocationService.isActiveFor(prisma, profileId);
+    if (!wfhAllocated) {
+      const approvedToday = await prisma.$queryRawUnsafe(
+        "SELECT id FROM wfh_requests WHERE employeeId = ? AND status = 'APPROVED' AND requestDate = ? LIMIT 1",
+        profileId,
+        todayKey
+      );
+      if (!approvedToday || !approvedToday.length) {
+        throw new AppError(
+          AppErrorCodes.FORBIDDEN,
+          'Live WFH Punch-In/Out is only available for WFH-allocated employees or on an approved WFH day.',
+          403
+        );
+      }
+    }
+
+    const existing = await prisma.$queryRawUnsafe(
+      `SELECT id, status, SUBSTRING(punchTime, 12, 5) AS hhmm
+       FROM attendance_logs
+       WHERE employeeId = ? AND source = 'MANUAL' AND punchTime >= ? AND punchTime <= ?
+       ORDER BY punchTime ASC`,
+      profileId,
+      dayStart,
+      dayEnd
+    );
+    const existingIn = (existing || []).find((r) => r.status === 'IN');
+
+    if (act === 'IN') {
+      if (existingIn) {
+        throw new AppError(AppErrorCodes.CONFLICT, `You have already punched in today at ${existingIn.hhmm}.`, 409);
+      }
+      return this.applyPunch(reqUser, { date: todayKey, punchIn: nowHhmm });
+    }
+
+    // act === 'OUT'
+    if (!existingIn) {
+      throw new AppError(AppErrorCodes.INVALID_INPUT, 'Please punch in first before punching out.', 400);
+    }
+    return this.applyPunch(reqUser, { date: todayKey, punchIn: existingIn.hhmm, punchOut: nowHhmm });
+  }
+
   static async buildDayMeta(reqUser, { yearNum, monthNum, daysInMonth, profileId, worksSaturday = false }) {
     const prisma = this.getPrisma();
     const { WFHAllocationService } = require('./wfh-allocation.service');
@@ -585,8 +638,8 @@ class AttendanceService {
     // point of the exemption is that the device data is ignored).
     const wfhAllocated = await WFHAllocationService.isActiveFor(prisma, profileId);
     const istNow = new Date(Date.now() + 5.5 * 3600 * 1000);
-    const todayKey = istNow.toISOString().slice(0, 10); // IST calendar day
-    const todayDay = todayKey === `${yearNum}-${String(monthNum).padStart(2, '0')}` ? Number(todayKey.slice(8, 10)) : null;
+    const todayKey = istNow.toISOString().slice(0, 10); // IST calendar day (YYYY-MM-DD)
+    const todayDay = todayKey.slice(0, 7) === `${yearNum}-${String(monthNum).padStart(2, '0')}` ? Number(todayKey.slice(8, 10)) : null;
 
     const monthStart = new Date(Date.UTC(yearNum, monthNum - 1, 1));
     const monthEnd = new Date(Date.UTC(yearNum, monthNum, 1) - 1);

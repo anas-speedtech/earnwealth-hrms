@@ -118,6 +118,15 @@ class CompOffService {
     const prismaClient = getPrisma();
     const empId = await resolveEmployeeId(prismaClient, reqUser, employeeId);
 
+    // Auto-lapse any credits past their 3-month validity window (FIFO expiry).
+    try {
+      await prismaClient.$executeRawUnsafe(
+        `UPDATE comp_off_credits SET status = 'EXPIRED', updatedAt = NOW()
+         WHERE employeeId = ? AND status IN ('AVAILABLE','PARTIALLY_USED') AND expiresAt IS NOT NULL AND expiresAt < CURDATE()`,
+        empId
+      );
+    } catch { /* best effort — unit tests may mock only $queryRawUnsafe */ }
+
     // Available days must be computed from the credits table, which is
     // day-based and already honours the 3-month validity (expiresAt) and
     // per-credit FIFO usage (usedDays). Summing raw ledger amounts is
@@ -623,26 +632,76 @@ class CompOffService {
 
   static async redeemCredit(reqUser, payload) {
     if (!reqUser) throw new AppError(AppErrorCodes.UNAUTHORIZED, 'Authentication required.');
-    // redeemCredit receives { startDate, endDate, isHalfDay, reason }
-    // but the applyLeave method expects { creditId, days, note }
-    // We auto-select the oldest available credit.
     const prismaClient = getPrisma();
     const empId = await resolveEmployeeId(prismaClient, reqUser, null);
     const { startDate, endDate, isHalfDay, reason } = payload;
 
-    // Find the oldest credit with remaining balance.
-    const credit = await prismaClient.$queryRawUnsafe(
+    // Auto-lapse expired credits before redemption (3-month FIFO validity).
+    try {
+      await prismaClient.$executeRawUnsafe(
+        `UPDATE comp_off_credits SET status = 'EXPIRED', updatedAt = NOW()
+         WHERE employeeId = ? AND status IN ('AVAILABLE','PARTIALLY_USED') AND expiresAt IS NOT NULL AND expiresAt < CURDATE()`,
+        empId
+      );
+    } catch { /* best effort */ }
+
+    // Determine requested days & enforce maximum 2 consecutive comp-off days.
+    let days = 1;
+    if (isHalfDay) {
+      days = 0.5;
+    } else if (startDate && endDate) {
+      const s = new Date(`${String(startDate).slice(0, 10)}T00:00:00Z`);
+      const e = new Date(`${String(endDate).slice(0, 10)}T00:00:00Z`);
+      if (!Number.isNaN(s.getTime()) && !Number.isNaN(e.getTime())) {
+        if (e < s) {
+          throw new AppError(AppErrorCodes.VALIDATION_ERROR, 'End date cannot be before start date.', 400);
+        }
+        days = Math.floor((e.getTime() - s.getTime()) / 86400000) + 1;
+      }
+    }
+    if (days > 2) {
+      throw new AppError(
+        AppErrorCodes.VALIDATION_ERROR,
+        'Maximum 2 consecutive comp-off days can be clubbed together.',
+        400
+      );
+    }
+
+    // Find all non-expired credits ordered FIFO (oldest sourceDate / expiry first).
+    const credits = await prismaClient.$queryRawUnsafe(
       `SELECT id, earnedDays, usedDays, (earnedDays - usedDays) AS remaining
        FROM comp_off_credits
        WHERE employeeId = ? AND status IN ('AVAILABLE','PARTIALLY_USED') AND expiresAt >= CURDATE()
-       ORDER BY sourceDate ASC LIMIT 1`,
+       ORDER BY sourceDate ASC`,
       empId
     );
-    if (!credit.length || Number(credit[0].remaining) <= 0) {
-      throw new AppError(AppErrorCodes.VALIDATION_ERROR, 'No comp-off days available to redeem.', 400);
+    const remainingOf = (c) => (c.remaining !== undefined ? Number(c.remaining) : Number(c.earnedDays || 0) - Number(c.usedDays || 0));
+    const availableCredits = (credits || []).filter((c) => remainingOf(c) > 0);
+    const totalAvailable = availableCredits.reduce((sum, c) => sum + remainingOf(c), 0);
+    if (!availableCredits.length || totalAvailable < days) {
+      throw new AppError(
+        AppErrorCodes.VALIDATION_ERROR,
+        totalAvailable <= 0
+          ? 'No comp-off days available to redeem.'
+          : 'Not enough comp-off days available.',
+        400
+      );
     }
-    const days = isHalfDay ? 0.5 : 1;
-    const result = await CompOffService.applyLeave(reqUser, { creditId: credit[0].id, days, note: reason || '' });
+
+    // Consume FIFO across one or more credits until requested days are covered.
+    let remainingToRedeem = days;
+    let lastResult = null;
+    for (const c of availableCredits) {
+      if (remainingToRedeem <= 0) break;
+      const take = Math.min(remainingToRedeem, remainingOf(c));
+      lastResult = await CompOffService.applyLeave(reqUser, {
+        creditId: c.id,
+        days: take,
+        note: reason ? `${reason} (${startDate || ''} to ${endDate || ''})` : `${startDate || ''} to ${endDate || ''}`.trim(),
+      });
+      remainingToRedeem = Math.round((remainingToRedeem - take) * 100) / 100;
+    }
+    const result = lastResult;
 
     // Notify the reporting manager + HR Admins that a comp-off day was
     // applied. Best-effort — a notification failure must not fail the

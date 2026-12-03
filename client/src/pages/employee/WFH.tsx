@@ -20,16 +20,14 @@ export default function EmployeeWFHPage() {
   const [requests, setRequests] = useState<WFHRequest[]>([]);
   const [loading, setLoading] = useState(true);
   const [showForm, setShowForm] = useState(false);
-  const [formData, setFormData] = useState({ requestDate: '', reason: '' });
+  const [formData, setFormData] = useState({ requestDate: '', reason: '', isHalfDay: false });
   const [submitting, setSubmitting] = useState(false);
   const [holidays, setHolidays] = useState<Holiday[]>([]);
   const [compOffAvailable, setCompOffAvailable] = useState<number | null>(null);
 
-  // Future dates only (not today), up to 3 months ahead. The string
-  // comparisons in handleSubmit mirror the server rule exactly; the picker's
-  // min/max just keep the browser UI honest.
-  const todayKey = new Date().toISOString().slice(0, 10);
-  const tomorrowKey = new Date(Date.now() + 86400000).toISOString().slice(0, 10);
+  // Today and future dates only (past days blocked), up to 3 months ahead.
+  const istNow = new Date(Date.now() + 5.5 * 3600 * 1000);
+  const todayKey = istNow.toISOString().slice(0, 10);
   const maxSelectable = addMonths(todayKey, 3);
 
   const fetchRequests = async () => {
@@ -70,8 +68,12 @@ export default function EmployeeWFHPage() {
       toast.error('Please fill in all fields.');
       return;
     }
-    if (formData.requestDate <= todayKey) {
-      toast.error('Choose a future date — WFH cannot be applied for today or past days.');
+    if (formData.requestDate < todayKey) {
+      toast.error('WFH can only be applied for today or future dates (past days are not allowed).');
+      return;
+    }
+    if (dayInfo?.isWeekend) {
+      toast.error('WFH cannot be applied on weekly off days (Saturday/Sunday). Contact HR for manual exceptions.');
       return;
     }
     if (formData.requestDate > maxSelectable) {
@@ -81,9 +83,9 @@ export default function EmployeeWFHPage() {
 
     setSubmitting(true);
     try {
-      await wfhService.create(formData.requestDate, formData.reason);
-      toast.success('WFH request submitted!');
-      setFormData({ requestDate: '', reason: '' });
+      await wfhService.create(formData.requestDate, formData.reason, formData.isHalfDay);
+      toast.success('WFH request submitted! Manager and HR Admin have been notified.');
+      setFormData({ requestDate: '', reason: '', isHalfDay: false });
       setShowForm(false);
       fetchRequests();
     } catch (err: unknown) {
@@ -155,28 +157,56 @@ export default function EmployeeWFHPage() {
                   type="date"
                   value={formData.requestDate}
                   onChange={(e) => setFormData({ ...formData, requestDate: e.target.value })}
-                  min={tomorrowKey}
+                  min={todayKey}
                   max={maxSelectable}
                   className="w-full px-3 py-2 border border-slate-300 rounded-lg text-[13px] focus:outline-none focus:ring-2 focus:ring-cyan-500"
                   required
                 />
                 <p className="mt-1 text-[11px] text-slate-400">
-                  Future dates only, up to 3 months ahead.
+                  Open for today and future dates (up to 3 months ahead). Weekly off days (Saturday/Sunday) are excluded.
                 </p>
               </div>
 
-              {/* Week-off / holiday note: that date- class tells the employee
-                  the work is compensable, and shows the comp-off credit they
-                  have on hand to apply it against. */}
-              {dayInfo && (dayInfo.isWeekend || dayInfo.holiday) && (
-                <div className="mb-4 rounded-lg border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-[12px] text-amber-800">
-                  <p className="font-medium">
-                    {dayInfo.holiday ? `This date is a company holiday (${dayInfo.holiday.name})` : 'This date falls on a week off'}
-                    {dayInfo.holiday && dayInfo.isWeekend ? ' and a week off' : ''}.
-                  </p>
-                  <p className="mt-0.5">
-                    Working this day can earn a comp-off credit (FIFO, valid 3 months).
-                    {compOffAvailable !== null && ` You currently have ${compOffAvailable} comp-off day(s) available to apply.`}
+              <div className="mb-4">
+                <label className="block text-[12px] font-medium text-slate-600 mb-1.5">Duration</label>
+                <div className="flex flex-wrap gap-3">
+                  <label className={`flex items-center gap-2 rounded-lg border px-3.5 py-2 text-[13px] cursor-pointer ${!formData.isHalfDay ? 'border-cyan-500 bg-cyan-50/60 text-cyan-800 font-medium' : 'border-slate-200 text-slate-600'}`}>
+                    <input
+                      type="radio"
+                      name="wfhDuration"
+                      checked={!formData.isHalfDay}
+                      onChange={() => setFormData({ ...formData, isHalfDay: false })}
+                      className="text-cyan-600"
+                    />
+                    Full Day (1.0 Comp-Off)
+                  </label>
+                  <label className={`flex items-center gap-2 rounded-lg border px-3.5 py-2 text-[13px] cursor-pointer ${formData.isHalfDay ? 'border-cyan-500 bg-cyan-50/60 text-cyan-800 font-medium' : 'border-slate-200 text-slate-600'}`}>
+                    <input
+                      type="radio"
+                      name="wfhDuration"
+                      checked={formData.isHalfDay}
+                      onChange={() => setFormData({ ...formData, isHalfDay: true })}
+                      className="text-cyan-600"
+                    />
+                    Half Day (0.5 Comp-Off)
+                  </label>
+                </div>
+              </div>
+
+              {dayInfo?.isWeekend && (
+                <div className="mb-4 rounded-lg border border-red-200 bg-red-50 px-3.5 py-2.5 text-[12px] text-red-700">
+                  Saturday and Sunday are weekly off days and cannot be applied here. Contact HR for rare manual exceptions.
+                </div>
+              )}
+
+              {dayInfo && !dayInfo.isWeekend && (
+                <div className="mb-4 rounded-lg border border-cyan-200 bg-cyan-50/60 px-3.5 py-2.5 text-[12px] text-cyan-900">
+                  {dayInfo.holiday && (
+                    <p className="font-medium">This date is a company holiday ({dayInfo.holiday.name}).</p>
+                  )}
+                  <p className={dayInfo.holiday ? 'mt-0.5' : ''}>
+                    Once approved, you will earn <strong>{formData.isHalfDay ? '0.5 day' : '1.0 day'} Comp-Off</strong> (valid 3 months, FIFO lapse).
+                    {compOffAvailable !== null && ` Current balance: ${compOffAvailable} day(s).`}
                   </p>
                 </div>
               )}
@@ -225,7 +255,12 @@ export default function EmployeeWFHPage() {
               {requests.map((req) => (
                 <div key={req.id} className="px-6 py-4 flex items-center justify-between">
                   <div>
-                    <p className="font-medium text-slate-900">{formatDate(req.requestDate)}</p>
+                    <p className="font-medium text-slate-900">
+                      {formatDate(req.requestDate)}
+                      <span className="ml-2 rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-600">
+                        {req.isHalfDay ? 'Half Day (0.5)' : 'Full Day (1.0)'}
+                      </span>
+                    </p>
                     <p className="text-[13px] text-slate-500 mt-1 line-clamp-1">{req.reason}</p>
                     <div className="mt-2">{getStatusBadge(req.status)}</div>
                   </div>

@@ -244,4 +244,9 @@ export const attendanceService = {
     const { data } = await api.post('/attendance/apply-punch', payload);
     return data;
   },
+
+  async selfPunchNow(action: 'IN' | 'OUT'): Promise<ApplyPunchResult> {
+    const { data } = await api.post('/attendance/self-punch-now', { action });
+    return data;
+  },
 };

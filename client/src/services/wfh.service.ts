@@ -3,6 +3,7 @@ import api from './api';
 export interface WFHRequest {
   id: string;
   requestDate: string;
+  isHalfDay?: boolean;
   reason: string;
   status: string;
   reviewComment?: string;
@@ -38,8 +39,8 @@ export interface WFHAllocation {
 }
 
 export const wfhService = {
-  async create(requestDate: string, reason: string) {
-    const { data } = await api.post('/wfh/requests', { requestDate, reason });
+  async create(requestDate: string, reason: string, isHalfDay = false) {
+    const { data } = await api.post('/wfh/requests', { requestDate, reason, isHalfDay });
     return data;
   },
 

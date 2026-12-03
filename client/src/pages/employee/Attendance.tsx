@@ -33,6 +33,7 @@ export default function EmployeeAttendancePage() {
   const [punchIn, setPunchIn] = useState('');
   const [punchOut, setPunchOut] = useState('');
   const [applying, setApplying] = useState(false);
+  const [quickPunching, setQuickPunching] = useState<'IN' | 'OUT' | null>(null);
 
   const loadMatrix = useCallback(async () => {
     setMatrixLoading(true);
@@ -93,6 +94,34 @@ export default function EmployeeAttendancePage() {
     : user?.email || 'Employee';
 
   const isWfhAllocated = Boolean(matrix?.days?.[0]?.wfhAllocated);
+  const istNow = new Date(Date.now() + 5.5 * 3600 * 1000);
+  const istTodayY = istNow.getUTCFullYear();
+  const istTodayM = istNow.getUTCMonth() + 1;
+  const istTodayD = istNow.getUTCDate();
+  const todayCell =
+    year === istTodayY && month === istTodayM
+      ? matrix?.days?.find((d) => d.day === istTodayD) || null
+      : null;
+
+  const handleQuickPunch = async (action: 'IN' | 'OUT') => {
+    setQuickPunching(action);
+    try {
+      const res = await attendanceService.selfPunchNow(action);
+      toast.success(
+        action === 'IN'
+          ? `Punched IN at ${res.punchIn}.`
+          : `Punched OUT at ${res.punchOut || 'now'}.`
+      );
+      await loadMatrix();
+    } catch (err: unknown) {
+      const message =
+        (err as { response?: { data?: { error?: { message?: string } } } })?.response?.data?.error?.message ||
+        `Could not record punch ${action.toLowerCase()}.`;
+      toast.error(message);
+    } finally {
+      setQuickPunching(null);
+    }
+  };
 
   const SELECT =
     'h-9 w-full rounded-lg border border-slate-200 bg-white px-3 text-[13px] text-slate-700 shadow-sm outline-none transition-all focus:border-cyan-500 focus:ring-4 focus:ring-cyan-500/10';
@@ -101,6 +130,40 @@ export default function EmployeeAttendancePage() {
     <DashboardShell role="EMPLOYEE" userName={displayName} userEmail={user?.email || ''} onLogout={logout}>
       <Header title="Attendance" subtitle="Your month-by-month punch calendar" />
       <div className="p-6 max-w-[92rem]">
+        {(isWfhAllocated || todayCell?.wfh) && (
+          <div className={`mb-4 flex flex-wrap items-center justify-between gap-4 border-cyan-200 bg-cyan-50/50 p-4 sm:p-5 ${CARD}`}>
+            <div>
+              <h3 className="text-[14px] font-bold text-slate-900">
+                Daily WFH Punch — Today ({String(istTodayD).padStart(2, '0')}/{String(istTodayM).padStart(2, '0')}/{istTodayY})
+              </h3>
+              <p className="mt-0.5 text-xs text-slate-600">
+                {todayCell?.in
+                  ? `Punched In: ${todayCell.in}${todayCell.out ? ` · Punched Out: ${todayCell.out}` : ' · Not yet punched out'}`
+                  : 'Click Punch In when you start work and Punch Out when you finish (recorded in live IST).'}
+              </p>
+            </div>
+            <div className="flex items-center gap-2.5">
+              <Button
+                size="sm"
+                onClick={() => void handleQuickPunch('IN')}
+                disabled={quickPunching !== null || Boolean(todayCell?.in)}
+                isLoading={quickPunching === 'IN'}
+              >
+                {todayCell?.in ? `In at ${todayCell.in}` : 'Punch In Now'}
+              </Button>
+              <Button
+                size="sm"
+                variant="secondary"
+                onClick={() => void handleQuickPunch('OUT')}
+                disabled={quickPunching !== null || !todayCell?.in}
+                isLoading={quickPunching === 'OUT'}
+              >
+                {todayCell?.out ? `Update Punch Out (${todayCell.out})` : 'Punch Out Now'}
+              </Button>
+            </div>
+          </div>
+        )}
+
         <div className={`mb-4 flex flex-wrap items-end gap-4 p-4 sm:p-5 ${CARD}`}>
           <div>
             <label className="mb-1.5 block text-[12px] font-medium text-slate-600">Month</label>

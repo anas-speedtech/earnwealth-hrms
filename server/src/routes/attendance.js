@@ -130,6 +130,16 @@ router.post('/attendance/apply-punch', authenticate, async (req, res, next) => {
   }
 });
 
+// 1-click live IST Punch In / Punch Out for WFH-allocated employees (and approved WFH today)
+router.post('/attendance/self-punch-now', authenticate, async (req, res, next) => {
+  try {
+    const result = await AttendanceService.selfPunchNow(req.user, req.body?.action);
+    res.status(201).json(result);
+  } catch (err) {
+    next(err);
+  }
+});
+
 // Get attendance summary for a specific employee. Employee self-access is enforced by AttendanceService.
 router.get('/attendance/employees/:id/summary', authenticate, validateQuery(summaryQuerySchema), async (req, res, next) => {
   try {

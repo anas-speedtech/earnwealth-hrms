@@ -58,6 +58,15 @@ export default function EmployeeCompOffPage() {
       toast.error('End date cannot be before the start date.');
       return;
     }
+    if (!applyForm.isHalfDay) {
+      const s = new Date(`${applyForm.startDate}T00:00:00Z`);
+      const e = new Date(`${applyForm.endDate}T00:00:00Z`);
+      const diffDays = Math.floor((e.getTime() - s.getTime()) / 86400000) + 1;
+      if (diffDays > 2) {
+        toast.error('Maximum 2 consecutive comp-off days can be clubbed together.');
+        return;
+      }
+    }
     setApplying(true);
     try {
       // The backend consumes the oldest un-expired credit first (FIFO) and
@@ -117,8 +126,8 @@ export default function EmployeeCompOffPage() {
                 </div>
               </dl>
               <p className="mt-3 text-[11px] text-slate-400">
-                Credits are earned automatically on weekend / holiday work and expire 3 months after
-                they are earned (FIFO).
+                Approved WFH earns 1.0 day (full day) or 0.5 day (half day) Comp-Off, valid for 3 months
+                (FIFO lapse). Flexible to combine with leaves or weekends; max 2 consecutive comp-off days.
               </p>
             </section>
 

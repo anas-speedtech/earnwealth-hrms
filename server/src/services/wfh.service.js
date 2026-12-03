@@ -1,8 +1,30 @@
 const { PrismaClient } = require('@prisma/client');
+const crypto = require('crypto');
 const { AppError, AppErrorCodes } = require('../errors/AppError');
 const { Role } = require('../types/index');
+const { NotificationService } = require('./notification.service');
 const { moduleLogger } = require('../utils/logger');
 const logger = moduleLogger('services.wfh.service');
+
+let wfhSchemaReady = null;
+function ensureWfhSchema(prismaClient) {
+  if (wfhSchemaReady) return wfhSchemaReady;
+  wfhSchemaReady = (async () => {
+    const rows = await prismaClient.$queryRawUnsafe(
+      `SELECT COUNT(*) AS c FROM information_schema.COLUMNS
+       WHERE LOWER(TABLE_NAME) = LOWER('wfh_requests') AND LOWER(COLUMN_NAME) = LOWER('isHalfDay')`
+    );
+    const exists = Number(rows?.[0]?.c ?? rows?.[0]?.['COUNT(*)'] ?? 0) > 0;
+    if (!exists) {
+      await prismaClient.$executeRawUnsafe('ALTER TABLE wfh_requests ADD COLUMN isHalfDay TINYINT(1) NOT NULL DEFAULT 0');
+      logger.warn('Ensured missing wfh_requests.isHalfDay column');
+    }
+  })().catch((err) => {
+    wfhSchemaReady = null;
+    throw err;
+  });
+  return wfhSchemaReady;
+}
 
 let prismaInstance;
 
@@ -20,7 +42,7 @@ const PAGE_SIZE = 20;
 // `employees` table, keyed off users.id. Raw SQL mirrors the comp-off
 // module's resolveEmployeeId so WFH and comp-off never disagree about who
 // an employee "is".
-const resolveEmpSql = 'SELECT id, employeeCode, name FROM employees WHERE userId = ? LIMIT 1';
+const resolveEmpSql = 'SELECT id, employeeCode, name, worksSaturday, managerId FROM employees WHERE userId = ? LIMIT 1';
 
 // Serialize a stored datetime(3) to its IST "YYYY-MM-DD" so the client's
 // date rendering (which expects a day key) works.
@@ -45,32 +67,48 @@ class WFHService {
       name: rows[0].name,
       firstName: nameParts[0] || '',
       lastName: nameParts.slice(1).join(' '),
+      worksSaturday: Boolean(rows[0].worksSaturday),
+      managerId: rows[0].managerId ? Number(rows[0].managerId) : null,
     };
   }
 
   static async create(reqUser, data) {
     const prismaClient = getPrisma();
+    await ensureWfhSchema(prismaClient);
     const profile = await this.resolveEmployee(reqUser);
 
     const requestDate = new Date(data.requestDate + 'T00:00:00+05:30'); // parse in IST
+    if (Number.isNaN(requestDate.getTime())) {
+      throw new AppError(AppErrorCodes.INVALID_INPUT, 'A valid WFH date is required.', 400);
+    }
 
-    // Validate: WFH may only be requested for FUTURE dates, and at most
-    // 3 months in advance.
-    const now = new Date();
-    const istNow = new Date(now.toLocaleString('en-US', { timeZone: 'Asia/Kolkata' }));
-    istNow.setHours(0, 0, 0, 0);
+    // Validate: WFH is open for TODAY and FUTURE dates (past days blocked),
+    // up to 3 months in advance.
+    const istNow = new Date(Date.now() + 5.5 * 3600 * 1000);
+    const todayKey = istNow.toISOString().slice(0, 10);
+    const todayStart = new Date(todayKey + 'T00:00:00+05:30');
 
-    // Future dates only — past days and today are both rejected.
-    if (requestDate <= istNow) {
+    if (requestDate < todayStart) {
       throw new AppError(
         AppErrorCodes.INVALID_INPUT,
-        'WFH can only be requested for a future date (not today or earlier).',
+        'WFH can only be requested for today or a future date (past days are not allowed).',
+        400
+      );
+    }
+
+    // Weekly offs (Sunday always; Saturday unless worksSaturday=true) are blocked.
+    const dayKey = istDayKey(requestDate);
+    const dow = new Date(`${dayKey}T00:00:00Z`).getUTCDay(); // 0=Sun, 6=Sat
+    if (dow === 0 || (dow === 6 && !profile.worksSaturday)) {
+      throw new AppError(
+        AppErrorCodes.INVALID_INPUT,
+        'WFH cannot be applied on weekly off days (Saturday/Sunday). Contact HR for manual exceptions.',
         400
       );
     }
 
     // ...and at most 3 months in advance.
-    const maxAllowed = new Date(istNow);
+    const maxAllowed = new Date(todayStart);
     maxAllowed.setMonth(maxAllowed.getMonth() + 3);
     if (requestDate > maxAllowed) {
       throw new AppError(
@@ -92,11 +130,14 @@ class WFHService {
       throw new AppError(AppErrorCodes.CONFLICT, 'A WFH request already exists for this date.', 409);
     }
 
+    const isHalfDay = Boolean(data.isHalfDay);
+
     await prismaClient.$executeRawUnsafe(
-      `INSERT INTO wfh_requests (employeeId, requestDate, reason, status, createdAt, updatedAt)
-       VALUES (?, ?, ?, 'PENDING', NOW(3), NOW(3))`,
+      `INSERT INTO wfh_requests (employeeId, requestDate, isHalfDay, reason, status, createdAt, updatedAt)
+       VALUES (?, ?, ?, ?, 'PENDING', NOW(3), NOW(3))`,
       profile.id,
       requestDate,
+      isHalfDay ? 1 : 0,
       data.reason
     );
 
@@ -113,21 +154,21 @@ class WFHService {
         action: 'CREATE_WFH_REQUEST',
         entityType: 'WFHRequest',
         entityId: inserted.length ? String(inserted[0].id) : String(profile.id),
-        metadata: JSON.stringify({ employeeId: profile.id, requestDate: istDayKey(requestDate) }),
+        metadata: JSON.stringify({ employeeId: profile.id, requestDate: dayKey, isHalfDay }),
       },
     });
 
-    logger.info('WFH request created', { employeeId: profile.id, date: istDayKey(requestDate), by: reqUser.id });
+    logger.info('WFH request created', { employeeId: profile.id, date: dayKey, isHalfDay, by: reqUser.id });
 
-    // Notify the reporting manager + HR Admins that a review is needed.
-    // Best-effort — a notification failure must not fail the request.
+    // Notify the reporting manager + HR Admins (email + in-app notification).
     try {
       const { notifyForApproval } = require('./notify.service');
       await notifyForApproval({
         actorUserId: reqUser.id,
-        subject: 'New WFH request',
+        subject: `New WFH request (${isHalfDay ? 'Half Day' : 'Full Day'})`,
         details: [
-          `Date: ${istDayKey(requestDate)}`,
+          `Date: ${dayKey}`,
+          `Duration: ${isHalfDay ? 'Half Day (0.5 Comp-Off)' : 'Full Day (1.0 Comp-Off)'}`,
           `Reason: ${data.reason || '—'}`,
         ],
         reviewPath: '/hr/wfh',
@@ -136,9 +177,35 @@ class WFHService {
       logger.warn('WFH approval notice failed', { employeeId: profile.id, error: notifyErr.message });
     }
 
+    // In-app notifications to Reporting Manager + HR Admins
+    try {
+      const hrUsers = await prismaClient.$queryRawUnsafe(
+        "SELECT id FROM users WHERE role IN ('HR_ADMIN', 'SUPER_ADMIN') AND isActive = 1"
+      );
+      const targetUserIds = new Set((hrUsers || []).map((u) => Number(u.id)));
+      if (profile.managerId) {
+        const mgr = await prismaClient.$queryRawUnsafe(
+          'SELECT userId FROM employees WHERE id = ? LIMIT 1',
+          profile.managerId
+        );
+        if (mgr?.[0]?.userId) targetUserIds.add(Number(mgr[0].userId));
+      }
+      targetUserIds.delete(Number(reqUser.id));
+      for (const uid of targetUserIds) {
+        void NotificationService.notifyUser({
+          userId: uid,
+          title: `WFH Request — ${profile.name || profile.employeeCode}`,
+          message: `${profile.name || profile.employeeCode} applied for ${isHalfDay ? 'Half Day' : 'Full Day'} WFH on ${dayKey}.`,
+          type: 'WFH',
+          link: '/hr/wfh',
+        });
+      }
+    } catch { /* best effort */ }
+
     return {
       id: inserted.length ? String(inserted[0].id) : '',
-      requestDate: istDayKey(requestDate),
+      requestDate: dayKey,
+      isHalfDay,
       reason: data.reason,
       status: 'PENDING',
       createdAt: new Date().toISOString(),
@@ -195,6 +262,7 @@ class WFHService {
 
   static async listMyRequests(reqUser, { page = 1 }) {
     const prismaClient = getPrisma();
+    await ensureWfhSchema(prismaClient);
     const profile = await this.resolveEmployee(reqUser);
 
     const safePage = Math.max(1, Number(page) || 1);
@@ -202,7 +270,7 @@ class WFHService {
 
     const [rows, countRows] = await Promise.all([
       prismaClient.$queryRawUnsafe(
-        `SELECT id, requestDate, reason, status, reviewComment, reviewedAt, createdAt
+        `SELECT id, requestDate, isHalfDay, reason, status, reviewComment, reviewedAt, createdAt
          FROM wfh_requests WHERE employeeId = ?
          ORDER BY requestDate DESC
          LIMIT ? OFFSET ?`,
@@ -223,6 +291,7 @@ class WFHService {
       requests: (rows || []).map((r) => ({
         id: String(r.id),
         requestDate: istDayKey(r.requestDate),
+        isHalfDay: Boolean(r.isHalfDay),
         reason: r.reason,
         status: r.status,
         reviewComment: r.reviewComment || null,
@@ -239,8 +308,9 @@ class WFHService {
     }
 
     const prismaClient = getPrisma();
+    await ensureWfhSchema(prismaClient);
     const rows = await prismaClient.$queryRawUnsafe(
-      `SELECT w.id, w.employeeId, w.requestDate, w.reason, w.status, w.createdAt,
+      `SELECT w.id, w.employeeId, w.requestDate, w.isHalfDay, w.reason, w.status, w.createdAt,
               e.employeeCode, e.name AS employeeName, u.email AS employeeEmail
        FROM wfh_requests w
        LEFT JOIN employees e ON e.id = w.employeeId
@@ -256,6 +326,7 @@ class WFHService {
       employeeCode: r.employeeCode || '',
       employeeEmail: r.employeeEmail || '',
       requestDate: istDayKey(r.requestDate),
+      isHalfDay: Boolean(r.isHalfDay),
       reason: r.reason,
       status: r.status,
       createdAt: r.createdAt,
@@ -268,6 +339,7 @@ class WFHService {
     }
 
     const prismaClient = getPrisma();
+    await ensureWfhSchema(prismaClient);
     const safePage = Math.max(1, Number(page) || 1);
     const skip = (safePage - 1) * PAGE_SIZE;
 
@@ -281,7 +353,7 @@ class WFHService {
 
     const [rows, countRows] = await Promise.all([
       prismaClient.$queryRawUnsafe(
-        `SELECT w.id, w.employeeId, w.requestDate, w.reason, w.status, w.reviewComment, w.reviewedAt, w.createdAt,
+        `SELECT w.id, w.employeeId, w.requestDate, w.isHalfDay, w.reason, w.status, w.reviewComment, w.reviewedAt, w.createdAt,
                 e.employeeCode, e.name AS employeeName, u.email AS employeeEmail
          FROM wfh_requests w
          LEFT JOIN employees e ON e.id = w.employeeId
@@ -310,6 +382,7 @@ class WFHService {
         employeeCode: r.employeeCode || '',
         employeeEmail: r.employeeEmail || '',
         requestDate: istDayKey(r.requestDate),
+        isHalfDay: Boolean(r.isHalfDay),
         reason: r.reason,
         status: r.status,
         reviewComment: r.reviewComment || null,
@@ -325,8 +398,9 @@ class WFHService {
       throw new AppError(AppErrorCodes.FORBIDDEN, 'You do not have permission to review WFH requests.', 403);
     }
     const prismaClient = getPrisma();
+    await ensureWfhSchema(prismaClient);
     const request = await prismaClient.$queryRawUnsafe(
-      'SELECT id, employeeId, status FROM wfh_requests WHERE id = ? LIMIT 1',
+      'SELECT id, employeeId, requestDate, isHalfDay, status FROM wfh_requests WHERE id = ? LIMIT 1',
       Number(requestId)
     );
     if (!request.length) {
@@ -352,6 +426,10 @@ class WFHService {
       await WFHService.reviewBase(reqUser, requestId, reviewComment);
 
     const now = new Date();
+    const dayKey = istDayKey(request.requestDate);
+    const isHalfDay = Boolean(request.isHalfDay);
+    const earnedDays = isHalfDay ? 0.5 : 1;
+
     await prismaClient.$executeRawUnsafe(
       `UPDATE wfh_requests
        SET status = 'APPROVED', reviewedBy = ?, reviewedAt = ?, reviewComment = ?, updatedAt = NOW(3)
@@ -362,6 +440,38 @@ class WFHService {
       Number(request.id)
     );
 
+    // Auto-credit Comp-Off (1.0 day for Full Day WFH, 0.5 day for Half Day WFH)
+    // valid for 3 months (FIFO lapse after expiry). Idempotent per (employeeId, sourceDate).
+    let compOffCredited = 0;
+    try {
+      const existingCredit = await prismaClient.$queryRawUnsafe(
+        'SELECT id FROM comp_off_credits WHERE employeeId = ? AND sourceDate = ? LIMIT 1',
+        Number(request.employeeId),
+        dayKey
+      );
+      if (!existingCredit || !existingCredit.length) {
+        const exp = new Date(`${dayKey}T00:00:00Z`);
+        exp.setUTCMonth(exp.getUTCMonth() + 3);
+        const expiresAt = exp.toISOString().slice(0, 10);
+        const creditId = crypto.randomUUID();
+        await prismaClient.$executeRawUnsafe(
+          `INSERT INTO comp_off_credits
+             (id, employeeId, sourceDate, earnedDays, usedDays, status, expiresAt, reason, createdAt, updatedAt)
+           VALUES (?, ?, ?, ?, 0, 'AVAILABLE', ?, ?, NOW(), NOW())`,
+          creditId,
+          Number(request.employeeId),
+          dayKey,
+          earnedDays,
+          expiresAt,
+          `Approved WFH (${isHalfDay ? 'Half Day' : 'Full Day'}) on ${dayKey}`
+        );
+        compOffCredited = earnedDays;
+        logger.info('Comp-off auto-credited from approved WFH', { employeeId: request.employeeId, dayKey, earnedDays, expiresAt });
+      }
+    } catch (creditErr) {
+      logger.warn('Auto comp-off credit on WFH approval skipped', { requestId: request.id, error: creditErr.message });
+    }
+
     await prismaClient.auditLog.create({
       data: {
         actorId: String(reqUser.id),
@@ -369,12 +479,20 @@ class WFHService {
         action: 'APPROVE_WFH_REQUEST',
         entityType: 'WFHRequest',
         entityId: String(request.id),
-        metadata: JSON.stringify({ employeeId: Number(request.employeeId), reviewComment: comment || null }),
+        metadata: JSON.stringify({ employeeId: Number(request.employeeId), isHalfDay, compOffCredited, reviewComment: comment || null }),
       },
     });
 
-    logger.info('WFH request approved', { requestId: request.id, reviewerId: reqUser.id });
-    return { id: String(request.id), status: 'APPROVED' };
+    void NotificationService.notifyEmployee({
+      employeeId: Number(request.employeeId),
+      title: 'WFH Request Approved',
+      message: `Your ${isHalfDay ? 'Half Day' : 'Full Day'} WFH on ${dayKey} was approved. ${earnedDays} day Comp-Off credited (valid for 3 months).`,
+      type: 'WFH',
+      link: '/employee/comp-offs',
+    });
+
+    logger.info('WFH request approved', { requestId: request.id, reviewerId: reqUser.id, compOffCredited });
+    return { id: String(request.id), status: 'APPROVED', compOffCredited };
   }
 
   static async reject(reqUser, requestId, reviewComment) {
@@ -403,6 +521,13 @@ class WFHService {
     });
 
     logger.info('WFH request rejected', { requestId: request.id, reviewerId: reqUser.id });
+    void NotificationService.notifyEmployee({
+      employeeId: Number(request.employeeId),
+      title: 'WFH Request Rejected',
+      message: `Your WFH request for ${istDayKey(request.requestDate)} was rejected.${comment ? ` Note: ${comment}` : ''}`,
+      type: 'WFH',
+      link: '/employee/wfh',
+    });
     return { id: String(request.id), status: 'REJECTED' };
   }
 }
