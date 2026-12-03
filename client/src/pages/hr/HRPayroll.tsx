@@ -221,13 +221,13 @@ export default function HRPayrollPage() {
   };
 
   const handleDeletePayhead = async (payhead: SalaryPayhead) => {
-    if (!confirm(`Deactivate "${payhead.name}"? Existing salary structures are not affected.`)) return;
+    if (!confirm(`Remove "${payhead.name}"? It will be hidden from the list while preserving existing salary structures and past payroll records.`)) return;
     try {
       await payrollService.deletePayhead(payhead.id);
-      toast.success('Salary header deactivated.');
+      toast.success(`"${payhead.name}" removed.`);
       fetchPayheads();
     } catch (err: unknown) {
-      const message = (err as { response?: { data?: { error?: { message?: string } } } }).response?.data?.error?.message || 'Failed to deactivate salary header.';
+      const message = (err as { response?: { data?: { error?: { message?: string } } } }).response?.data?.error?.message || 'Failed to remove salary header.';
       toast.error(message);
     }
   };

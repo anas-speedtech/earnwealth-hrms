@@ -340,8 +340,14 @@ function SalaryComponentsPanel({ payheads, loading, onChanged }: { payheads: Sal
   };
 
   const handleDelete = async (payhead: SalaryPayhead) => {
-    if (!confirm(`Deactivate "${payhead.name}"? Existing salary structures are not affected.`)) return;
-    await payrollService.deletePayhead(payhead.id).then(onChanged).catch(() => toast.error('Could not remove the component.'));
+    if (!confirm(`Remove "${payhead.name}"? It will be hidden from the list while preserving existing salary structures and past payroll records.`)) return;
+    await payrollService
+      .deletePayhead(payhead.id)
+      .then(() => {
+        toast.success(`"${payhead.name}" removed.`);
+        onChanged();
+      })
+      .catch(() => toast.error('Could not remove the component.'));
   };
 
   if (loading) return <div className="py-12 text-center text-[13px] text-slate-500"><Spinner size="md" /></div>;

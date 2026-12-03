@@ -167,13 +167,23 @@ export default function Sidebar({ role, userName, userEmail, onNavigate }: Sideb
   const location = useLocation();
   const { avatarUrl } = useAuth();
   const navItems = roleNavigation[role] || [];
-  const [expanded, setExpanded] = useState<Record<string, boolean>>({});
-
   const pathKey = (href: string) => {
     // Sub-menu items that share a base path (Role & Designation, Leaves)
     // count as one active section — strip the query string.
     return href.split('?')[0];
   };
+
+  // Keep submenus collapsed by default (only the active section opens
+  // automatically), so lower sidebar items aren't pushed off-screen.
+  const [openKey, setOpenKey] = useState<string | null>(() => {
+    const active = navItems.find(
+      (item) =>
+        item.submenu &&
+        (location.pathname === pathKey(item.href) ||
+          item.submenu.some((s) => s.href.split('?')[0] === location.pathname))
+    );
+    return active ? pathKey(active.href) : null;
+  });
 
   const initials = userName
     .split(' ')
@@ -206,7 +216,7 @@ export default function Sidebar({ role, userName, userEmail, onNavigate }: Sideb
             const isSectionActive = item.submenu
               ? location.pathname === activeKey || item.submenu.some((s) => s.href.split('?')[0] === location.pathname)
               : location.pathname === activeKey;
-            const isOpen = expanded[activeKey] !== false; // open by default
+            const isOpen = openKey === activeKey;
 
             return (
               <div key={item.href}>
@@ -230,7 +240,7 @@ export default function Sidebar({ role, userName, userEmail, onNavigate }: Sideb
                       </Link>
                       <button
                         aria-label={isOpen ? 'Collapse' : 'Expand'}
-                        onClick={() => setExpanded((prev) => ({ ...prev, [activeKey]: !isOpen }))}
+                        onClick={() => setOpenKey((prev) => (prev === activeKey ? null : activeKey))}
                         className="mr-1 grid h-6 w-6 shrink-0 place-items-center rounded-md text-slate-400 transition hover:bg-slate-100 hover:text-slate-600"
                       >
                         {isOpen ? <ChevronDown size={14} /> : <ChevronRight size={14} />}

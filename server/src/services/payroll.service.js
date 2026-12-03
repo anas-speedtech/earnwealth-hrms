@@ -52,6 +52,14 @@ function ensurePayrollSchema() {
       await prismaClient.$executeRawUnsafe('ALTER TABLE salary_payheads ADD COLUMN showOnTeamSalary TINYINT(1) NOT NULL DEFAULT 1');
       logger.warn('Ensured missing salary_payheads.showOnTeamSalary column');
     }
+    if (!(await columnExists('salary_payheads', 'isDeleted'))) {
+      await prismaClient.$executeRawUnsafe('ALTER TABLE salary_payheads ADD COLUMN isDeleted TINYINT(1) NOT NULL DEFAULT 0');
+      logger.warn('Ensured missing salary_payheads.isDeleted column');
+    }
+    if (!(await columnExists('salary_payheads', 'deletedAt'))) {
+      await prismaClient.$executeRawUnsafe('ALTER TABLE salary_payheads ADD COLUMN deletedAt DATETIME(3) NULL');
+      logger.warn('Ensured missing salary_payheads.deletedAt column');
+    }
     if (!(await columnExists('salary_structures', 'isFrozen'))) {
       await prismaClient.$executeRawUnsafe('ALTER TABLE salary_structures ADD COLUMN isFrozen TINYINT(1) NOT NULL DEFAULT 0');
       logger.warn('Ensured missing salary_structures.isFrozen column');
@@ -380,7 +388,7 @@ class PayrollService {
     }
     await ensurePayrollSchema();
     const prismaClient = getPrisma();
-    const where = {};
+    const where = { isDeleted: false };
     if (activeOnly) where.isActive = true;
     if (teamSalaryOnly) {
       where.isActive = true;
@@ -442,7 +450,7 @@ class PayrollService {
     }
     const prismaClient = getPrisma();
     const dup = await prismaClient.payrollPayhead.findUnique({ where: { code } });
-    if (dup) {
+    if (dup && !dup.isDeleted) {
       throw new AppError(AppErrorCodes.CONFLICT, `Payhead code "${code}" already exists.`, 409);
     }
     const formulaText = data.formula ? String(data.formula).trim() : null;
@@ -479,20 +487,36 @@ class PayrollService {
       });
       sortOrder = Number(last && last.sortOrder) || 0;
     }
-    const created = await prismaClient.payrollPayhead.create({
-      data: {
-        code,
-        name,
-        type: data.type,
-        description: data.description || null,
-        // Calculation formula, validated above so a broken formula cannot be
-        // saved into the salary calculation pipeline.
-        formula: formulaText,
-        isFixedByDefault: Boolean(data.isFixedByDefault),
-        showOnTeamSalary: data.showOnTeamSalary !== undefined ? Boolean(data.showOnTeamSalary) : true,
-        sortOrder,
-      },
-    });
+    const created = dup && dup.isDeleted
+      ? await prismaClient.payrollPayhead.update({
+          where: { id: dup.id },
+          data: {
+            name,
+            type: data.type,
+            description: data.description || null,
+            formula: formulaText,
+            isFixedByDefault: Boolean(data.isFixedByDefault),
+            showOnTeamSalary: data.showOnTeamSalary !== undefined ? Boolean(data.showOnTeamSalary) : true,
+            sortOrder,
+            isActive: true,
+            isDeleted: false,
+            deletedAt: null,
+          },
+        })
+      : await prismaClient.payrollPayhead.create({
+          data: {
+            code,
+            name,
+            type: data.type,
+            description: data.description || null,
+            // Calculation formula, validated above so a broken formula cannot be
+            // saved into the salary calculation pipeline.
+            formula: formulaText,
+            isFixedByDefault: Boolean(data.isFixedByDefault),
+            showOnTeamSalary: data.showOnTeamSalary !== undefined ? Boolean(data.showOnTeamSalary) : true,
+            sortOrder,
+          },
+        });
     logger.info('Salary payhead created', { code, by: reqUser.email });
     // Configuration-level audit: a new component only affects FUTURE
     // calculations (already-run payrolls keep their frozen snapshots), but
@@ -602,14 +626,18 @@ class PayrollService {
     }
     await ensurePayrollSchema();
     const prismaClient = getPrisma();
-    // Soft-delete only. Hard-removing a payhead would orphan the reference in
-    // any employee structure built from it.
-    await prismaClient.payrollPayhead.update({ where: { id: Number(id) }, data: { isActive: false } });
-    logger.info('Salary payhead deactivated', { id, by: reqUser.email });
+    // Soft-delete: hides the payhead from Configuration & Salary Headers while
+    // keeping the database row and all existing employee structures / past
+    // payroll snapshots completely intact.
+    await prismaClient.payrollPayhead.update({
+      where: { id: Number(id) },
+      data: { isActive: false, showOnTeamSalary: false, isDeleted: true, deletedAt: new Date() },
+    });
+    logger.info('Salary payhead removed (soft-deleted)', { id, by: reqUser.email });
     this.writeConfigAudit(prismaClient, {
       actorId: reqUser.id,
-      action: 'PAYHEAD_DEACTIVATED',
-      afterValue: { id: String(id), isActive: false },
+      action: 'PAYHEAD_REMOVED',
+      afterValue: { id: String(id), isActive: false, isDeleted: true },
     });
   }
 
@@ -877,7 +905,7 @@ class PayrollService {
     }
 
     const payheads = await prismaClient.payrollPayhead.findMany({
-      where: { isActive: true },
+      where: { isActive: true, isDeleted: false },
       orderBy: [{ type: 'asc' }, { sortOrder: 'asc' }, { id: 'asc' }],
     });
     if (!payheads.length) {
@@ -1089,7 +1117,7 @@ class PayrollService {
     }
     const prismaClient = getPrisma();
     const payheads = await prismaClient.payrollPayhead.findMany({
-      where: { isActive: true },
+      where: { isActive: true, isDeleted: false },
       orderBy: [{ type: 'asc' }, { sortOrder: 'asc' }, { id: 'asc' }],
     });
     if (!payheads.length) {
