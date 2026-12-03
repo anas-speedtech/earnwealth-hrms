@@ -1280,6 +1280,7 @@ class PayrollService {
     const hasRealFormula = Boolean(formulaText && formulaText !== '0');
     const isPtRow = codeUpper === 'PT' || /professional tax/i.test(payhead.name || '');
     let monthly = 0;
+    let annualOverride = null;
 
     if (isPtRow && !hasRealFormula) {
       const gender = await this.resolveEmployeeGender(prismaClient, employeeId, profileId, profile);
@@ -1288,6 +1289,9 @@ class PayrollService {
         .reduce((acc, [, v]) => acc + (Number(v) || 0), 0);
       const grossForPt = earningsFromCurrent > 0 ? earningsFromCurrent : (solved ? solved.gross : ctc);
       monthly = round(this.computeIndianProfessionalTax(grossForPt, gender, false));
+      const febPt = round(this.computeIndianProfessionalTax(grossForPt, gender, true));
+      // Maharashtra PT annual total: 11 normal months + February (Rs. 300 on top slab -> Rs. 2,500/yr)
+      annualOverride = round(monthly * 11 + febPt);
     } else if (hasRealFormula) {
       const missing = PayrollFormulaEngine.dependencies(formulaText).filter((dep) => !(dep in values));
       if (missing.length > 0) {
@@ -1344,7 +1348,7 @@ class PayrollService {
       type: payhead.type,
       formula: formulaText,
       monthly,
-      annual: round(monthly * 12),
+      annual: annualOverride !== null ? annualOverride : round(monthly * 12),
     };
   }
 
