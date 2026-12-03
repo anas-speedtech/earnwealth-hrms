@@ -740,6 +740,7 @@ interface CtcSummary {
   deductionsAnnual: number;
   employerMonthly: number;
   employerAnnual: number;
+  totalAllDeductionsMonthly: number;
   takeHomeMonthly: number;
   takeHomeAnnual: number;
 }
@@ -780,7 +781,7 @@ function sortTeamSalaryRows(list: TeamSalaryRow[]): TeamSalaryRow[] {
   return [...list].sort((a, b) => getSalaryRowOrderRank(a) - getSalaryRowOrderRank(b));
 }
 
-function computeSummaryFromRows(selectedRows: TeamSalaryRow[]): CtcSummary {
+function computeSummaryFromRows(selectedRows: TeamSalaryRow[], monthlyCtc = 0): CtcSummary {
   const grossMonthly = round2(
     selectedRows.filter((r) => r.type === 'EARNING' && !isEmployerContributionRow(r)).reduce((s, r) => s + r.monthly, 0)
   );
@@ -790,7 +791,10 @@ function computeSummaryFromRows(selectedRows: TeamSalaryRow[]): CtcSummary {
   const deductionsMonthly = round2(
     selectedRows.filter((r) => r.type === 'DEDUCTION' && !isEmployerContributionRow(r)).reduce((s, r) => s + r.monthly, 0)
   );
-  const takeHomeMonthly = round2(grossMonthly - deductionsMonthly);
+  // Take-Home = Monthly CTC minus ALL deductions (employee deductions + company contributions)
+  const totalAllDeductionsMonthly = round2(deductionsMonthly + employerMonthly);
+  const baseCtc = monthlyCtc > 0 ? monthlyCtc : grossMonthly;
+  const takeHomeMonthly = round2(baseCtc - totalAllDeductionsMonthly);
   return {
     grossMonthly,
     grossAnnual: round2(grossMonthly * 12),
@@ -798,6 +802,7 @@ function computeSummaryFromRows(selectedRows: TeamSalaryRow[]): CtcSummary {
     deductionsAnnual: round2(deductionsMonthly * 12),
     employerMonthly,
     employerAnnual: round2(employerMonthly * 12),
+    totalAllDeductionsMonthly,
     takeHomeMonthly,
     takeHomeAnnual: round2(takeHomeMonthly * 12),
   };
@@ -901,7 +906,7 @@ function SalaryTab({ employeeId, employeeName, canEdit }: { employeeId: string; 
           setRows(sortedMerged);
           const selectedSaved = sortedMerged.filter((r) => r.selected);
           if (selectedSaved.length > 0) {
-            setCtcSummary(computeSummaryFromRows(selectedSaved));
+            setCtcSummary(computeSummaryFromRows(selectedSaved, mCtc));
           }
         }
       })
@@ -1051,7 +1056,7 @@ function SalaryTab({ employeeId, employeeName, canEdit }: { employeeId: string; 
       toast.error('Select and calculate at least one Earning component.');
       return;
     }
-    const summary = computeSummaryFromRows(selectedRows);
+    const summary = computeSummaryFromRows(selectedRows, monthlyCtcInput);
     setCtcSummary(summary);
     toast.success('Gross & Take-Home salary calculated.');
   };
@@ -1346,15 +1351,13 @@ function SalaryTab({ employeeId, employeeName, canEdit }: { employeeId: string; 
                   </p>
                 </div>
                 <div>
-                  <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-400">Contributions / Deductions</p>
-                  <p className="mt-0.5 text-[13px] font-semibold text-slate-700">
-                    Employee: {inr(ctcSummary.deductionsMonthly)}/m
+                  <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-400">All Deductions</p>
+                  <p className="mt-0.5 text-[14px] font-bold text-red-600">
+                    {inr(ctcSummary.totalAllDeductionsMonthly)}/m
                   </p>
-                  {ctcSummary.employerMonthly > 0 && (
-                    <p className="text-[12px] text-indigo-600">
-                      Company: {inr(ctcSummary.employerMonthly)}/m
-                    </p>
-                  )}
+                  <p className="text-[11px] text-slate-500">
+                    Employee: {inr(ctcSummary.deductionsMonthly)} · Company: {inr(ctcSummary.employerMonthly)}
+                  </p>
                 </div>
               </div>
             )}

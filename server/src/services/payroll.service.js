@@ -1277,9 +1277,18 @@ class PayrollService {
     }
 
     const formulaText = payhead.formula ? String(payhead.formula).trim() : '';
+    const hasRealFormula = Boolean(formulaText && formulaText !== '0');
+    const isPtRow = codeUpper === 'PT' || /professional tax/i.test(payhead.name || '');
     let monthly = 0;
 
-    if (formulaText) {
+    if (isPtRow && !hasRealFormula) {
+      const gender = await this.resolveEmployeeGender(prismaClient, employeeId, profileId, profile);
+      const earningsFromCurrent = Object.entries(currentValues || {})
+        .filter(([k]) => !['GROSS', 'CTC', 'PF', 'EPF', 'EPF@25K', 'PF_ER', 'ESI', 'ESIC', 'ESI_EMP', 'ESI_ER', 'PT', 'TDS'].includes(String(k).toUpperCase()))
+        .reduce((acc, [, v]) => acc + (Number(v) || 0), 0);
+      const grossForPt = earningsFromCurrent > 0 ? earningsFromCurrent : (solved ? solved.gross : ctc);
+      monthly = round(this.computeIndianProfessionalTax(grossForPt, gender, false));
+    } else if (hasRealFormula) {
       const missing = PayrollFormulaEngine.dependencies(formulaText).filter((dep) => !(dep in values));
       if (missing.length > 0) {
         throw new AppError(
