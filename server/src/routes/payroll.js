@@ -453,6 +453,20 @@ const saveFreezeStructureSchema = z.object({
   })).min(1),
 });
 
+router.get(
+  '/payroll/salary-structures/:employeeId/history',
+  authenticate,
+  authorize(Role.SUPER_ADMIN, Role.HR_ADMIN),
+  async (req, res, next) => {
+    try {
+      const result = await PayrollService.getSalaryHistory(req.user, req.params.employeeId);
+      res.json({ data: result });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
 router.post('/payroll/salary-structures/:employeeId/save-freeze', authenticate, authorize(Role.SUPER_ADMIN, Role.HR_ADMIN), validateBody(saveFreezeStructureSchema), async (req, res, next) => {
   try {
     const result = await PayrollService.saveAndFreezeSalaryStructure(req.user, {
@@ -598,6 +612,34 @@ router.post(
   async (req, res, next) => {
     try {
       const result = await PayrollService.submitForApproval(req.user, req.params.id);
+      res.json({ data: result });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+router.post(
+  '/payroll/records/:id/recalculate',
+  authenticate,
+  authorize(Role.SUPER_ADMIN, Role.HR_ADMIN),
+  async (req, res, next) => {
+    try {
+      const result = await PayrollService.recalculateDraftPayroll(req.user, req.params.id);
+      res.json({ data: result });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+router.delete(
+  '/payroll/records/:id',
+  authenticate,
+  authorize(Role.SUPER_ADMIN, Role.HR_ADMIN),
+  async (req, res, next) => {
+    try {
+      const result = await PayrollService.deleteDraftPayroll(req.user, req.params.id);
       res.json({ data: result });
     } catch (err) {
       next(err);

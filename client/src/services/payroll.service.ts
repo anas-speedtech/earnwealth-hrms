@@ -44,6 +44,7 @@ export interface SalaryStructureItem {
   isFrozen?: boolean;
   frozenAt?: string | null;
   frozenBy?: number | null;
+  revisionOf?: number | null;
   effectiveFrom: string;
   effectiveTo: string | null;
   createdAt: string;
@@ -75,6 +76,8 @@ export interface PayrollComponentItem {
 export interface PayrollRecordItem {
   id: string;
   employeeId: string;
+  employeeCode?: string;
+  employeeName?: string;
   salaryStructureId: string;
   periodId: string | null;
   month: number;
@@ -530,6 +533,13 @@ export const payrollService = {
     return data.data;
   },
 
+  async getSalaryHistory(employeeId: string): Promise<SalaryStructureItem[]> {
+    const { data } = await axios.get<{ data: SalaryStructureItem[] }>(
+      `${API_BASE_URL}/payroll/salary-structures/${employeeId}/history`,
+    );
+    return data.data;
+  },
+
   // ---- Employee documents ----
 
   async listEmployeeDocuments(employeeId: string): Promise<EmployeeDocumentMeta[]> {
@@ -667,6 +677,20 @@ export const payrollService = {
       `${API_BASE_URL}/payroll/records/bulk`,
       payload,
       { headers: { Authorization: `Bearer ${session?.accessToken}` } }
+    );
+    return data.data;
+  },
+
+  async recalculateDraftPayroll(payrollId: string): Promise<PayrollRecordItem> {
+    const { data } = await axios.post<{ data: PayrollRecordItem }>(
+      `${API_BASE_URL}/payroll/records/${payrollId}/recalculate`
+    );
+    return data.data;
+  },
+
+  async deleteDraftPayroll(payrollId: string): Promise<{ id: string; deleted: boolean }> {
+    const { data } = await axios.delete<{ data: { id: string; deleted: boolean } }>(
+      `${API_BASE_URL}/payroll/records/${payrollId}`
     );
     return data.data;
   },

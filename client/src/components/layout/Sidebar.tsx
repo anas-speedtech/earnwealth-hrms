@@ -56,14 +56,6 @@ const navIcons: Record<IconName, React.ComponentType<React.SVGProps<SVGSVGElemen
 // The "Role & Designation" section: the Role sub-menu opens the Role &
 // Designation screen on its Role tab, the Designation sub-menu deep-links to
 
-const ROLE_AND_DESIGNATION_SUBMENU = [
-  { label: 'Role', href: '/super-admin/user-roles' },
-  { label: 'Designation', href: '/super-admin/user-roles?tab=designation' },
-];
-
-// The "Leaves" section gives HR a broad view: an Overview (tile) screen plus
-// the approvals screen, and a Leave Policy config screen for setting the
-// organisation-wide annual entitlements.
 const LEAVES_SUBMENU = [
   { label: 'Overview', href: '/hr/leaves' },
   { label: 'Approvals', href: '/hr/leaves?tab=requests' },
@@ -71,11 +63,8 @@ const LEAVES_SUBMENU = [
   { label: 'Leave Policy', href: '/super-admin/leave-config' },
 ];
 
-// The "Configuration" section (renamed from Controls): the Role Control grant
-// table, the salary-component catalog and the salary calculation settings
-// (component formulas + standard split). The Holiday Calendar is a separate
-// top-level item, added here for HR Admin and Super Admin.
 const CONFIGURATION_SUBMENU = [
+  { label: 'Role & Designation', href: '/super-admin/user-roles' },
   { label: 'Role Control', href: '/super-admin/configuration?tab=role-control' },
   { label: 'Salary Components', href: '/super-admin/configuration?tab=salary-components' },
   { label: 'Calculation', href: '/super-admin/configuration' },
@@ -94,12 +83,6 @@ const roleNavigation: Record<string, NavItem[]> = {
   SUPER_ADMIN: [
     { label: 'Dashboard', href: '/super-admin/dashboard', icon: 'dashboard' },
     { label: 'Team', href: TEAM_HREF, icon: 'users' },
-    {
-      label: 'Roles & Designations',
-      href: '/super-admin/user-roles',
-      icon: 'role',
-      submenu: ROLE_AND_DESIGNATION_SUBMENU,
-    },
     { label: 'Attendance', href: '/hr/attendance', icon: 'attendance' },
     {
       label: 'Leaves',
@@ -124,12 +107,6 @@ const roleNavigation: Record<string, NavItem[]> = {
   HR_ADMIN: [
     { label: 'Dashboard', href: '/hr/dashboard', icon: 'dashboard' },
     { label: 'Team', href: TEAM_HREF, icon: 'users' },
-    {
-      label: 'Roles & Designations',
-      href: '/super-admin/user-roles',
-      icon: 'role',
-      submenu: ROLE_AND_DESIGNATION_SUBMENU,
-    },
     { label: 'Attendance', href: '/hr/attendance', icon: 'attendance' },
     {
       label: 'Leaves',

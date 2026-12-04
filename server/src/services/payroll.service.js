@@ -1466,36 +1466,35 @@ class PayrollService {
       isActive: true,
     }));
 
+    const now = new Date();
     const freezeData = freeze
-      ? { isFrozen: true, frozenAt: new Date(), frozenBy: reqUser.id ? Number(reqUser.id) : null }
+      ? { isFrozen: true, frozenAt: now, frozenBy: reqUser.id ? Number(reqUser.id) : null }
       : { isFrozen: false, frozenAt: null, frozenBy: null };
 
-    let saved;
-    if (openStructure) {
-      saved = await prismaClient.salaryStructure.update({
-        where: { id: openStructure.id },
-        data: {
-          monthlyCTC: computedCtc,
-          effectiveFrom: new Date(),
-          ...freezeData,
-          components: {
-            deleteMany: {},
-            create: structureComponentsForWrite,
+    // Always preserve previous entries as historical salary milestones:
+    // close the prior open structure (effectiveTo = now, isActive = false)
+    // and create a new effective-dated revision linked via revisionOf.
+    const saved = await prismaClient.$transaction(async (tx) => {
+      if (openStructure) {
+        await tx.salaryStructure.update({
+          where: { id: openStructure.id },
+          data: {
+            effectiveTo: now,
+            isActive: false,
+            isFrozen: true,
           },
-        },
-        include: {
-          components: { where: { isActive: true }, orderBy: { sortOrder: 'asc' } },
-        },
-      });
-    } else {
-      saved = await prismaClient.salaryStructure.create({
+        });
+      }
+      return tx.salaryStructure.create({
         data: {
           employeeId: profileId,
           monthlyCTC: computedCtc,
           currency: 'INR',
           isActive: true,
-          effectiveFrom: new Date(),
+          effectiveFrom: now,
           effectiveTo: null,
+          revisionOf: openStructure ? openStructure.id : null,
+          revisedBy: reqUser.id ? Number(reqUser.id) : null,
           ...freezeData,
           components: {
             create: structureComponentsForWrite,
@@ -1505,7 +1504,7 @@ class PayrollService {
           components: { where: { isActive: true }, orderBy: { sortOrder: 'asc' } },
         },
       });
-    }
+    });
 
     logger.info(`Salary structure ${saved.id} saved${freeze ? ' and frozen' : ''} by ${reqUser.email}`);
     this.writeConfigAudit(prismaClient, {
@@ -1623,6 +1622,43 @@ class PayrollService {
     };
   }
 
+  /**
+   * Return all salary structure revisions (milestones) for an employee,
+   * newest first, so HR can track increments/promotions over time.
+   */
+  static async getSalaryHistory(reqUser, employeeId) {
+    if (!this.canManagePayroll(reqUser)) {
+      throw new AppError(AppErrorCodes.FORBIDDEN, 'You do not have permission to view salary history.', 403);
+    }
+    await ensurePayrollSchema();
+    const prismaClient = getPrisma();
+    const profileId = (await this.resolveProfileId(prismaClient, employeeId)) || Number(employeeId);
+
+    const rows = await prismaClient.salaryStructure.findMany({
+      where: { employeeId: Number(profileId) },
+      orderBy: [{ effectiveFrom: 'desc' }, { id: 'desc' }],
+      include: {
+        components: { where: { isActive: true }, orderBy: { sortOrder: 'asc' } },
+      },
+    });
+
+    return rows.map((s) => ({
+      id: s.id,
+      employeeId: s.employeeId,
+      monthlyCTC: s.monthlyCTC,
+      currency: s.currency,
+      isActive: s.isActive,
+      isFrozen: Boolean(s.isFrozen),
+      frozenAt: s.frozenAt,
+      frozenBy: s.frozenBy,
+      revisionOf: s.revisionOf,
+      effectiveFrom: s.effectiveFrom,
+      effectiveTo: s.effectiveTo,
+      createdAt: s.createdAt,
+      components: s.components,
+    }));
+  }
+
   static async getSalaryStructure(reqUser, employeeId) {
     if (!this.canManagePayroll(reqUser)) {
       throw new AppError(AppErrorCodes.FORBIDDEN, 'You do not have permission to view salary structures.', 403);
@@ -1653,6 +1689,43 @@ class PayrollService {
       createdAt: structure.createdAt,
       components: structure.components,
     };
+  }
+
+  /**
+   * Return all salary structure revisions (milestones) for an employee,
+   * newest first, so HR can track increments/promotions over time.
+   */
+  static async getSalaryHistory(reqUser, employeeId) {
+    if (!this.canManagePayroll(reqUser)) {
+      throw new AppError(AppErrorCodes.FORBIDDEN, 'You do not have permission to view salary history.', 403);
+    }
+    await ensurePayrollSchema();
+    const prismaClient = getPrisma();
+    const profileId = (await this.resolveProfileId(prismaClient, employeeId)) || Number(employeeId);
+
+    const rows = await prismaClient.salaryStructure.findMany({
+      where: { employeeId: Number(profileId) },
+      orderBy: [{ effectiveFrom: 'desc' }, { id: 'desc' }],
+      include: {
+        components: { where: { isActive: true }, orderBy: { sortOrder: 'asc' } },
+      },
+    });
+
+    return rows.map((s) => ({
+      id: s.id,
+      employeeId: s.employeeId,
+      monthlyCTC: s.monthlyCTC,
+      currency: s.currency,
+      isActive: s.isActive,
+      isFrozen: Boolean(s.isFrozen),
+      frozenAt: s.frozenAt,
+      frozenBy: s.frozenBy,
+      revisionOf: s.revisionOf,
+      effectiveFrom: s.effectiveFrom,
+      effectiveTo: s.effectiveTo,
+      createdAt: s.createdAt,
+      components: s.components,
+    }));
   }
 
   static async listSalaryStructures(reqUser, { page = 1, departmentId = '', search = '' }) {
@@ -2409,10 +2482,66 @@ class PayrollService {
 
     const pages = Math.ceil(total / PAGE_SIZE) || 1;
 
+    const empIds = [...new Set(payrolls.map((p) => p.employeeId))];
+    const profiles = empIds.length
+      ? await prismaClient.employeeProfile.findMany({
+          where: { id: { in: empIds } },
+          select: { id: true, employeeCode: true, firstName: true, lastName: true },
+        })
+      : [];
+    const byProfileId = new Map(profiles.map((p) => [p.id, p]));
+
     return {
-      payrolls: payrolls.map((p) => this.formatPayrollRecord(p)),
+      payrolls: payrolls.map((p) => {
+        const emp = byProfileId.get(p.employeeId);
+        return {
+          ...this.formatPayrollRecord(p),
+          employeeCode: emp?.employeeCode || '',
+          employeeName: emp ? `${emp.firstName || ''} ${emp.lastName || ''}`.trim() : '',
+        };
+      }),
       pagination: { page, pages, total },
     };
+  }
+
+  static async deleteDraftPayroll(reqUser, payrollId) {
+    if (!this.canManagePayroll(reqUser)) {
+      throw new AppError(AppErrorCodes.FORBIDDEN, 'You do not have permission to delete payroll records.', 403);
+    }
+    const prismaClient = getPrisma();
+    const id = parseInt(payrollId, 10);
+    const existing = await prismaClient.payrollRecord.findUnique({ where: { id } });
+    if (!existing) {
+      throw new AppError(PayrollErrorCodes.PAYROLL_NOT_FOUND, 'Payroll record not found.', 404);
+    }
+    if (existing.status !== 'DRAFT') {
+      throw new AppError(AppErrorCodes.CONFLICT, 'Only DRAFT payroll records can be deleted.', 409);
+    }
+    await prismaClient.payrollRecord.delete({ where: { id } });
+    logger.info(`Draft payroll ${id} deleted by ${reqUser.email}`);
+    return { id: String(id), deleted: true };
+  }
+
+  static async recalculateDraftPayroll(reqUser, payrollId) {
+    if (!this.canManagePayroll(reqUser)) {
+      throw new AppError(AppErrorCodes.FORBIDDEN, 'You do not have permission to recalculate payroll.', 403);
+    }
+    const prismaClient = getPrisma();
+    const id = parseInt(payrollId, 10);
+    const existing = await prismaClient.payrollRecord.findUnique({ where: { id } });
+    if (!existing) {
+      throw new AppError(PayrollErrorCodes.PAYROLL_NOT_FOUND, 'Payroll record not found.', 404);
+    }
+    if (existing.status !== 'DRAFT') {
+      throw new AppError(AppErrorCodes.CONFLICT, 'Only DRAFT payroll records can be recalculated.', 409);
+    }
+    await prismaClient.payrollRecord.delete({ where: { id } });
+    return this.createPayroll(reqUser, {
+      employeeId: existing.employeeId,
+      month: existing.month,
+      year: existing.year,
+      applyAttendanceProration: true,
+    });
   }
 
   // ---- Payslips ----

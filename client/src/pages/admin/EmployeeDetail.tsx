@@ -11,6 +11,7 @@ import {
   EmployeePayrollProfile,
   EmployeeDocumentMeta,
   EmployeeDocKind,
+  SalaryStructureItem,
 } from '../../services/payroll.service';
 import { useAuth } from '../../contexts/AuthContext';
 import type { EmployeeDetail as EmployeeRecord, Department, PersonalProfileData } from '../../services/organization.service';
@@ -819,6 +820,8 @@ function SalaryTab({ employeeId, employeeName, canEdit }: { employeeId: string; 
   const [ctcSummary, setCtcSummary] = useState<CtcSummary | null>(null);
   const [saving, setSaving] = useState(false);
   const [unfreezing, setUnfreezing] = useState(false);
+  const [history, setHistory] = useState<SalaryStructureItem[]>([]);
+  const [expandedHistoryId, setExpandedHistoryId] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
 
   const monthlyCtcInput = Number(annualCtc) > 0 ? round2(Number(annualCtc) / 12) : 0;
@@ -832,9 +835,11 @@ function SalaryTab({ employeeId, employeeName, canEdit }: { employeeId: string; 
     Promise.all([
       payrollService.getSalaryStructure(employeeId).catch(() => null),
       payrollService.listPayheads({ activeOnly: true, teamSalaryOnly: true }).catch(() => []),
+      payrollService.getSalaryHistory(employeeId).catch(() => []),
     ])
-      .then(([existing, payheads]) => {
+      .then(([existing, payheads, hist]) => {
         if (!mounted) return;
+        setHistory(hist);
         if (existing) {
           setStructureId(existing.id);
           setIsFrozen(Boolean(existing.isFrozen));
@@ -1094,6 +1099,7 @@ function SalaryTab({ employeeId, employeeName, canEdit }: { employeeId: string; 
       setIsFrozen(true);
       setFrozenAt(saved.frozenAt || new Date().toISOString());
       setRows(sortTeamSalaryRows(selectedRows));
+      payrollService.getSalaryHistory(employeeId).then(setHistory).catch(() => {});
       toast.success(`Salary structure saved and frozen for ${employeeName}.`);
     } catch (err) {
       const msg = (err as { response?: { data?: { error?: { message?: string } } } })?.response?.data?.error?.message || 'Could not save and freeze the salary structure.';
@@ -1375,6 +1381,62 @@ function SalaryTab({ employeeId, employeeName, canEdit }: { employeeId: string; 
           </p>
         )}
       </Card>
+
+      {history.length > 0 && (
+        <Card
+          title={`Salary Milestones & Revision History (${history.length})`}
+          subtitle="Previous structures are preserved automatically whenever a new salary is saved and frozen."
+        >
+          <div className="divide-y divide-slate-100">
+            {history.map((item, idx) => {
+              const mCtc = round2(Number(item.monthlyCTC) || 0);
+              const aCtc = round2(mCtc * 12);
+              const isExpanded = expandedHistoryId === String(item.id);
+              return (
+                <div key={item.id} className="py-3 first:pt-0 last:pb-0">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex flex-wrap items-center gap-2.5">
+                      <span
+                        className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
+                          item.isActive ? 'bg-emerald-50 text-emerald-700' : 'bg-slate-100 text-slate-600'
+                        }`}
+                      >
+                        {item.isActive ? 'Current' : `Milestone #${history.length - idx}`}
+                      </span>
+                      <span className="text-[13px] font-semibold text-slate-900">
+                        {inr(mCtc)}/m · {inr(aCtc)}/yr
+                      </span>
+                      <span className="text-[12px] text-slate-500">
+                        {formatDate(item.effectiveFrom)} → {item.effectiveTo ? formatDate(item.effectiveTo) : 'Present'}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setExpandedHistoryId(isExpanded ? null : String(item.id))}
+                      className="text-xs font-medium text-cyan-600 hover:text-cyan-700"
+                    >
+                      {isExpanded ? 'Hide components' : `View components (${item.components.length})`}
+                    </button>
+                  </div>
+                  {isExpanded && (
+                    <div className="mt-2.5 grid gap-1.5 rounded-lg border border-slate-100 bg-slate-50/70 p-3 sm:grid-cols-2 lg:grid-cols-3">
+                      {item.components.map((c) => (
+                        <div key={c.id} className="flex items-center justify-between text-[12px] text-slate-700">
+                          <span>
+                            {c.name}{' '}
+                            <span className="text-[10px] text-slate-400">({c.type})</span>
+                          </span>
+                          <span className="font-medium text-slate-900">{inr(Number(c.amount) || 0)}</span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </Card>
+      )}
     </div>
   );
 }

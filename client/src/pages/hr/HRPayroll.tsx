@@ -1,13 +1,12 @@
-import { useState, useEffect, useCallback, useMemo } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import DashboardShell from '../../components/layout/DashboardShell';
 import Header from '../../components/layout/Header';
 import { useAuth } from '../../contexts/AuthContext';
-import { payrollService, SalaryStructureItem, SalaryComponentItem, PayrollRecordItem, SalaryPayhead, SalaryRules, SalarySplitPreview, PayrollPeriod, OneTimeAdjustment } from '../../services/payroll.service';
-import { previewSalarySplitLocal } from '../../utils/salary';
+import { payrollService, SalaryStructureItem, SalaryComponentItem, PayrollRecordItem, SalaryPayhead, PayrollPeriod, OneTimeAdjustment } from '../../services/payroll.service';
 import { organizationService, Employee } from '../../services/organization.service';
 import toast from 'react-hot-toast';
 
-type Tab = 'salary-structures' | 'prepare-payroll' | 'salary-headers' | 'salary-config' | 'review' | 'period-lifecycle';
+type Tab = 'salary-structures' | 'prepare-payroll' | 'salary-headers' | 'review' | 'period-lifecycle';
 
 // The period state machine mirrors the server (PayrollService.PERIOD_TRANSITIONS).
 // LOCKED -> APPROVED is the authorized-unlock path (requires a reason).
@@ -57,12 +56,6 @@ export default function HRPayrollPage() {
   const [payheadForm, setPayheadForm] = useState({ code: '', name: '', type: 'EARNING' as 'EARNING' | 'DEDUCTION', description: '', sortOrder: '' });
   const [payheadSaving, setPayheadSaving] = useState(false);
 
-  // Salary configuration (the org-wide split rules)
-  const [rules, setRules] = useState<SalaryRules | null>(null);
-  const [rulesLoading, setRulesLoading] = useState(false);
-  const [rulesSaving, setRulesSaving] = useState(false);
-  const [previewCtc, setPreviewCtc] = useState('50000');
-
   // Payroll Preparation
   const [payrollMonth, setPayrollMonth] = useState(new Date().getMonth() + 1);
   const [payrollYear, setPayrollYear] = useState(new Date().getFullYear());
@@ -71,6 +64,8 @@ export default function HRPayrollPage() {
   const [payrollFilter, setPayrollFilter] = useState('');
   const [payrollStatusFilter, setPayrollStatusFilter] = useState('');
   const [submittingId, setSubmittingId] = useState<string | null>(null);
+  const [draftActionId, setDraftActionId] = useState<string | null>(null);
+  const [allEmployees, setAllEmployees] = useState<Employee[]>([]);
   const [_editingComponentsId, _setEditingComponentsId] = useState<string | null>(null);
 
   // Detail panel: clicked employee row, editable payout
@@ -232,50 +227,6 @@ export default function HRPayrollPage() {
     }
   };
 
-  // ---- Salary configuration (split rules) ----
-  const fetchRules = useCallback(async () => {
-    setRulesLoading(true);
-    try {
-      const result = await payrollService.getSalaryRules();
-      setRules(result);
-    } catch {
-      toast.error('Failed to load salary configuration.');
-    } finally {
-      setRulesLoading(false);
-    }
-  }, []);
-
-  useEffect(() => {
-    if (activeTab === 'salary-config') fetchRules();
-  }, [activeTab, fetchRules]);
-
-  const handleSaveRules = async () => {
-    if (!rules) return;
-    setRulesSaving(true);
-    try {
-      const updated = await payrollService.updateSalaryRules(rules);
-      setRules(updated);
-      toast.success('Salary configuration updated.');
-    } catch (err: unknown) {
-      const message = (err as { response?: { data?: { error?: { message?: string } } } }).response?.data?.error?.message || 'Failed to save configuration.';
-      toast.error(message);
-    } finally {
-      setRulesSaving(false);
-    }
-  };
-
-  // Live preview of a split using the current (edited) rules, computed locally.
-  const rulesPreview: SalarySplitPreview | null = useMemo(() => {
-    if (!rules) return null;
-    const ctcNum = parseFloat(previewCtc);
-    if (!ctcNum || ctcNum <= 0) return null;
-    return previewSalarySplitLocal(ctcNum, rules);
-  }, [rules, previewCtc]);
-
-  const setRuleField = (field: keyof SalaryRules, value: string | number) => {
-    setRules((prev) => (prev ? { ...prev, [field]: value } : prev));
-  };
-
   // ---- Payroll period lifecycle + one-time adjustments ----
   const [periods, setPeriods] = useState<PayrollPeriod[]>([]);
   const [periodsLoading, setPeriodsLoading] = useState(false);
@@ -312,8 +263,11 @@ export default function HRPayrollPage() {
     if (activeTab === 'period-lifecycle') {
       fetchPeriods(payrollMonth, payrollYear);
       fetchAdjustments();
+      if (allEmployees.length === 0) {
+        organizationService.getEmployees({ page: 1 }).then((r) => setAllEmployees(r.data || [])).catch(() => {});
+      }
     }
-  }, [activeTab, payrollMonth, payrollYear, fetchPeriods, fetchAdjustments]);
+  }, [activeTab, payrollMonth, payrollYear, fetchPeriods, fetchAdjustments, allEmployees.length]);
 
   const handlePeriodTransition = async (period: PayrollPeriod, to: PayrollPeriod['status'], unlock: boolean) => {
     setPeriodBusy(period.id);
@@ -937,7 +891,6 @@ export default function HRPayrollPage() {
           {[
             { key: 'salary-structures', label: 'Salary Structures' },
             { key: 'salary-headers', label: 'Salary Headers' },
-            { key: 'salary-config', label: 'Salary Configuration' },
             { key: 'prepare-payroll', label: 'Payroll Preparation' },
             { key: 'period-lifecycle', label: 'Period & Lifecycle' },
           ].map((tab) => (
@@ -1310,97 +1263,19 @@ export default function HRPayrollPage() {
           </div>
         )}
 
-        {activeTab === 'salary-config' && (
-          <div className="space-y-6">
-            <div className="bg-white rounded-xl border border-slate-200">
-              <div className="px-6 py-4 border-b border-slate-200">
-                <h3 className="text-[15px] font-semibold text-slate-900">Salary Configuration</h3>
-                <p className="mt-1 text-[12px] text-slate-500">
-                  Set the standard split used when a salary structure is auto-generated: Basic, HRA, Provident Fund,
-                  ESIC and Profession Tax. Changes apply to structures created afterwards.
-                </p>
-              </div>
-
-              {rulesLoading ? (
-                <div className="p-8 text-center text-slate-500">Loading...</div>
-              ) : rules ? (
-                <div className="p-6">
-                  <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-                    <Field label="Basic (% of CTC)"><input type="number" value={rules.basicPct} onChange={(e) => setRuleField('basicPct', Number(e.target.value))} className={inputCls} /></Field>
-                    <Field label="HRA (% of Basic)"><input type="number" value={rules.hraPctOfBasic} onChange={(e) => setRuleField('hraPctOfBasic', Number(e.target.value))} className={inputCls} /></Field>
-                    <Field label="PF (%)"><input type="number" value={rules.pfPct} onChange={(e) => setRuleField('pfPct', Number(e.target.value))} className={inputCls} /></Field>
-                    <Field label="PF Cap (on Basic)"><input type="number" value={rules.pfCap} onChange={(e) => setRuleField('pfCap', Number(e.target.value))} className={inputCls} /></Field>
-                    <Field label="ESI Employer (%)"><input type="number" step="0.01" value={rules.esicEmployerPct} onChange={(e) => setRuleField('esicEmployerPct', Number(e.target.value))} className={inputCls} /></Field>
-                    <Field label="ESI Employee (%)"><input type="number" step="0.01" value={rules.esicEmployeePct} onChange={(e) => setRuleField('esicEmployeePct', Number(e.target.value))} className={inputCls} /></Field>
-                    <Field label="ESI Wage Ceiling"><input type="number" value={rules.esicWageCeiling} onChange={(e) => setRuleField('esicWageCeiling', Number(e.target.value))} className={inputCls} /></Field>
-                    <Field label="Profession Tax (₹)"><input type="number" value={rules.professionTax} onChange={(e) => setRuleField('professionTax', Number(e.target.value))} className={inputCls} /></Field>
-                  </div>
-
-                  <div className="mt-4">
-                    <label className="block text-[12px] font-medium text-slate-600 mb-1.5">Notes (printed on the payslip)</label>
-                    <textarea value={rules.notes} onChange={(e) => setRuleField('notes', e.target.value)} rows={3} className={inputCls} />
-                  </div>
-
-                  {/* Live preview */}
-                  <div className="mt-5 rounded-lg border border-cyan-200 bg-cyan-50 p-4">
-                    <div className="flex items-center justify-between gap-3 mb-3">
-                      <div>
-                        <label className="block text-[12px] font-medium text-slate-600 mb-1">Preview split for CTC (₹)</label>
-                        <input type="number" value={previewCtc} onChange={(e) => setPreviewCtc(e.target.value)} className="w-40 px-3 py-2 border border-slate-300 rounded-lg text-[13px] focus:outline-none focus:ring-2 focus:ring-cyan-500" />
-                      </div>
-                      {rulesPreview && (
-                        <div className="text-right">
-                          <p className="text-[11px] text-slate-500">Net Pay</p>
-                          <p className="text-[20px] font-bold text-emerald-700">{formatCurrency(rulesPreview.netPay)}</p>
-                        </div>
-                      )}
-                    </div>
-                    {rulesPreview ? (
-                      <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-[12px]">
-                        <div>
-                          <p className="font-medium text-emerald-700 mb-1">Earnings</p>
-                          {rulesPreview.earnings.map((e) => (
-                            <div key={e.code} className="flex justify-between py-0.5"><span>{e.name}</span><span className="font-medium">{formatCurrency(e.amount)}</span></div>
-                          ))}
-                          <div className="flex justify-between py-1 font-semibold border-t border-emerald-200 mt-1"><span>Total Earnings</span><span>{formatCurrency(rulesPreview.grossEarnings)}</span></div>
-                        </div>
-                        <div>
-                          <p className="font-medium text-red-700 mb-1">Deductions</p>
-                          {rulesPreview.deductions.map((d) => (
-                            <div key={d.code} className="flex justify-between py-0.5"><span>{d.name}</span><span className="font-medium">{formatCurrency(d.amount)}</span></div>
-                          ))}
-                          <div className="flex justify-between py-1 font-semibold border-t border-red-200 mt-1"><span>Total Deductions</span><span>{formatCurrency(rulesPreview.totalDeductions)}</span></div>
-                          <p className="text-[11px] text-slate-500 mt-1">Employer contributions (memo): {formatCurrency(rulesPreview.employerContributions.reduce((s, c) => s + c.amount, 0))}</p>
-                        </div>
-                      </div>
-                    ) : (
-                      <p className="text-[12px] text-slate-500">Enter a CTC amount to preview the split.</p>
-                    )}
-                  </div>
-
-                  <div className="mt-4 flex items-center justify-end gap-3 border-t border-slate-100 pt-4">
-                    <button onClick={handleSaveRules} disabled={rulesSaving} className="px-4 py-2 bg-cyan-600 text-white text-[13px] rounded-lg hover:bg-cyan-700 disabled:opacity-50">
-                      {rulesSaving ? 'Saving…' : 'Save Configuration'}
-                    </button>
-                  </div>
-                </div>
-              ) : (
-                <div className="p-8 text-center text-slate-500">No salary configuration found.</div>
-              )}
-            </div>
-          </div>
-        )}
-
         {activeTab === 'period-lifecycle' && (
           <div className="space-y-6">
             {/* Period card: status, review gates, transitions */}
             <div className="bg-white rounded-xl border border-slate-200 p-4">
-              <div className="flex items-center justify-between mb-3">
+              <div className="flex items-center justify-between mb-1">
                 <h3 className="text-[13px] font-medium text-slate-700">Payroll Period — {monthNames[payrollMonth - 1]} {payrollYear}</h3>
                 {currentPeriod && (
                   <span className="text-[12px] font-semibold px-2.5 py-1 rounded-full bg-cyan-50 text-cyan-700">{currentPeriod.status.replace(/_/g, ' ')}</span>
                 )}
               </div>
+              <p className="mb-3 text-[12px] text-slate-500">
+                Optional monthly checklist to track HR &amp; Finance sign-off for this pay period before locking.
+              </p>
               {periodsLoading ? (
                 <div className="py-6 text-center text-[13px] text-slate-500">Loading period…</div>
               ) : currentPeriod ? (
@@ -1478,8 +1353,21 @@ export default function HRPayrollPage() {
                   Bonuses, incentives, arrears and advances are consumed by the next payroll run for the employee and linked back to the record that applied them.
                 </p>
               </div>
-              <div className="p-4 grid grid-cols-2 md:grid-cols-5 gap-3 items-end">
-                <Field label="Employee ID (profile)"><input type="number" value={adjustmentForm.employeeId} onChange={(e) => setAdjustmentForm((f) => ({ ...f, employeeId: e.target.value }))} className={inputCls} /></Field>
+              <div className="p-4 grid grid-cols-1 md:grid-cols-5 gap-3 items-end">
+                <Field label="Employee">
+                  <select
+                    value={adjustmentForm.employeeId}
+                    onChange={(e) => setAdjustmentForm((f) => ({ ...f, employeeId: e.target.value }))}
+                    className={inputCls}
+                  >
+                    <option value="">Select employee...</option>
+                    {allEmployees.map((emp) => (
+                      <option key={emp.id} value={emp.id}>
+                        {emp.firstName} {emp.lastName} ({emp.employeeCode})
+                      </option>
+                    ))}
+                  </select>
+                </Field>
                 <Field label="Type">
                   <select value={adjustmentForm.type} onChange={(e) => setAdjustmentForm((f) => ({ ...f, type: e.target.value as OneTimeAdjustment['type'] }))} className={inputCls}>
                     <option value="BONUS">Bonus</option>
@@ -1638,12 +1526,12 @@ export default function HRPayrollPage() {
                     <table className="w-full">
                       <thead className="bg-slate-50">
                         <tr>
-                          <th className="px-6 py-3 text-left text-[12px] font-medium text-slate-500 uppercase">Employee</th>
-                          <th className="px-6 py-3 text-left text-[12px] font-medium text-slate-500 uppercase">Status</th>
-                          <th className="px-6 py-3 text-right text-[12px] font-medium text-slate-500 uppercase">Earnings</th>
-                          <th className="px-6 py-3 text-right text-[12px] font-medium text-slate-500 uppercase">Deductions</th>
-                          <th className="px-6 py-3 text-right text-[12px] font-medium text-slate-500 uppercase">Net Pay</th>
-                          <th className="px-6 py-3 text-left text-[12px] font-medium text-slate-500 uppercase">Actions</th>
+                          <th className="px-3 py-3 text-left text-[11px] font-medium text-slate-500 uppercase">Employee</th>
+                          <th className="px-3 py-3 text-left text-[11px] font-medium text-slate-500 uppercase">Status</th>
+                          <th className="px-3 py-3 text-right text-[11px] font-medium text-slate-500 uppercase">Earnings</th>
+                          <th className="px-3 py-3 text-right text-[11px] font-medium text-slate-500 uppercase">Deductions</th>
+                          <th className="px-3 py-3 text-right text-[11px] font-medium text-slate-500 uppercase">Net Pay</th>
+                          <th className="px-3 py-3 text-right text-[11px] font-medium text-slate-500 uppercase">Actions</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-200">
@@ -1657,10 +1545,15 @@ export default function HRPayrollPage() {
                               className={`cursor-pointer ${isSelected ? 'bg-cyan-50' : 'hover:bg-slate-50'}`}
                               onClick={() => handleOpenDetail(record)}
                             >
-                              <td className="px-6 py-4 text-[13px] text-slate-900">
-                                <div className="font-medium">{record.employeeId}</div>
+                              <td className="px-3 py-3 text-[13px] text-slate-900">
+                                <div className="font-medium">
+                                  {record.employeeName || `Employee #${record.employeeId}`}
+                                </div>
+                                {record.employeeCode && (
+                                  <div className="font-mono text-[11px] text-slate-400">{record.employeeCode}</div>
+                                )}
                               </td>
-                              <td className="px-6 py-4">
+                              <td className="px-3 py-3">
                                 <div className="flex flex-col gap-1">
                                   {statusBadge(record.status)}
                                   {record.lockedAt && (
@@ -1670,35 +1563,76 @@ export default function HRPayrollPage() {
                                     <span className="text-[10px] text-emerald-700 bg-emerald-50 px-1.5 py-0.5 rounded">Paid</span>
                                   )}
                                   {record.rejectionReason && (
-                                    <span className="text-xs text-red-600 bg-red-50 px-2 py-0.5 rounded truncate max-w-[200px]" title={record.rejectionReason}>
+                                    <span className="text-xs text-red-600 bg-red-50 px-2 py-0.5 rounded truncate max-w-[180px]" title={record.rejectionReason}>
                                       Rejected: {record.rejectionReason}
                                     </span>
                                   )}
                                 </div>
                               </td>
-                              <td className="px-6 py-4 text-[13px] text-emerald-700 text-right font-medium">{formatCurrency(earnings)}</td>
-                              <td className="px-6 py-4 text-[13px] text-red-700 text-right font-medium">{formatCurrency(deductions)}</td>
-                              <td className="px-6 py-4 text-[13px] font-semibold text-slate-900 text-right">{formatCurrency(Number(record.netPay))}</td>
-                              <td className="px-6 py-4">
-                                <div className="flex items-center gap-2" onClick={(e) => e.stopPropagation()}>
+                              <td className="px-3 py-3 text-[13px] text-emerald-700 text-right font-medium">{formatCurrency(earnings)}</td>
+                              <td className="px-3 py-3 text-[13px] text-red-700 text-right font-medium">{formatCurrency(deductions)}</td>
+                              <td className="px-3 py-3 text-[13px] font-semibold text-slate-900 text-right">{formatCurrency(Number(record.netPay))}</td>
+                              <td className="px-3 py-3 text-right">
+                                <div className="flex items-center justify-end gap-1.5" onClick={(e) => e.stopPropagation()}>
                                   <button
                                     onClick={() => handleOpenDetail(record)}
-                                    className="text-xs text-cyan-600 hover:text-cyan-700"
+                                    className="text-xs text-cyan-600 hover:text-cyan-700 px-1.5 py-1"
                                   >
                                     {isSelected ? 'Hide' : 'View'}
                                   </button>
                                   {record.status === 'DRAFT' && (
-                                    <button
-                                      onClick={() => {
-                                        if (confirm('Submit this payroll for Super Admin approval?')) {
-                                          handleSubmit(record.id);
-                                        }
-                                      }}
-                                      disabled={submittingId === record.id}
-                                      className="text-xs bg-green-600 text-white px-2 py-1 rounded hover:bg-green-700 disabled:opacity-50"
-                                    >
-                                      {submittingId === record.id ? '...' : 'Submit'}
-                                    </button>
+                                    <>
+                                      <button
+                                        onClick={async () => {
+                                          setDraftActionId(record.id);
+                                          try {
+                                            await payrollService.recalculateDraftPayroll(record.id);
+                                            toast.success('Payroll recalculated from latest salary structure.');
+                                            await fetchPayrollRecords();
+                                          } catch {
+                                            toast.error('Could not recalculate payroll.');
+                                          } finally {
+                                            setDraftActionId(null);
+                                          }
+                                        }}
+                                        disabled={draftActionId === record.id}
+                                        className="text-xs border border-cyan-300 text-cyan-700 px-2 py-1 rounded hover:bg-cyan-50 disabled:opacity-50"
+                                        title="Recompute from employee's latest salary structure"
+                                      >
+                                        {draftActionId === record.id ? '…' : 'Recalc'}
+                                      </button>
+                                      <button
+                                        onClick={async () => {
+                                          if (!confirm('Delete this draft payroll record?')) return;
+                                          setDraftActionId(record.id);
+                                          try {
+                                            await payrollService.deleteDraftPayroll(record.id);
+                                            toast.success('Draft deleted.');
+                                            if (detailRecord?.id === record.id) setDetailRecord(null);
+                                            await fetchPayrollRecords();
+                                          } catch {
+                                            toast.error('Could not delete draft.');
+                                          } finally {
+                                            setDraftActionId(null);
+                                          }
+                                        }}
+                                        disabled={draftActionId === record.id}
+                                        className="text-xs text-red-600 hover:text-red-700 px-1.5 py-1 disabled:opacity-50"
+                                      >
+                                        Delete
+                                      </button>
+                                      <button
+                                        onClick={() => {
+                                          if (confirm('Submit this payroll for Super Admin approval?')) {
+                                            handleSubmit(record.id);
+                                          }
+                                        }}
+                                        disabled={submittingId === record.id}
+                                        className="text-xs bg-green-600 text-white px-2 py-1 rounded hover:bg-green-700 disabled:opacity-50"
+                                      >
+                                        {submittingId === record.id ? '...' : 'Submit'}
+                                      </button>
+                                    </>
                                   )}
                                   {record.status === 'APPROVED' && !record.lockedAt && (
                                     <button

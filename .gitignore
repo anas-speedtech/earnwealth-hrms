@@ -52,3 +52,6 @@ tmp/
 
 # TypeScript build info
 *.tsbuildinfo
+
+# Local PowerShell deploy/push helper (never push to server)
+push-all.ps1
