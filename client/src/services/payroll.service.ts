@@ -119,6 +119,13 @@ export interface PayslipItem {
   generatedBy: string;
   generatedAt: string;
   payroll: PayrollRecordItem | null;
+  employeeInfo?: {
+    employeeCode?: string | null;
+    employeeName?: string | null;
+    bankName?: string | null;
+    accountNumber?: string | null;
+    workLocation?: string | null;
+  };
 }
 
 export interface PayrollDashboardStats {

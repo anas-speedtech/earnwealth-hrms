@@ -11,21 +11,25 @@
 
 const PDFDocument = require('pdfkit');
 
+const COMPANY_LEGAL_NAME = 'EarnWealth Solutions Pvt Ltd';
+const COMPANY_ADDRESS_LINE1 = 'Office No-409, 4th Floor, C - Wing, KPCT Mall Fatima Nagar,';
+const COMPANY_ADDRESS_LINE2 = 'Wanwadi Pune - 411040';
 const COMPANY_NAME = 'EarnWealth';
 const COMPANY_TAGLINE = 'Kamate Raho';
 const CURRENCY_SYMBOL = 'Rs.';
 
-const GREEN = '#2e7d32';
-const GREEN_BG = '#d4edda';
-const RED = '#b71c1c';
-const RED_BG = '#fde4e0';
-const HEADER_YELLOW = '#fff176';
 const GRAY = '#555555';
+
+function formatAmount2(amount) {
+  const n = Number(amount);
+  if (!Number.isFinite(n)) return '0.00';
+  return n.toFixed(2);
+}
 
 function formatCurrency(amount) {
   const num = Number(amount);
   if (!Number.isFinite(num)) return `${CURRENCY_SYMBOL} 0`;
-  return num.toLocaleString('en-IN', { minimumFractionDigits: 0, maximumFractionDigits: 2 });
+  return num.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 }
 
 function num(v) {
@@ -64,7 +68,7 @@ function numberToIndianWords(amount) {
   if (lakh) parts.push(`${twoDigits(lakh)} Lakh`);
   if (thousand) parts.push(`${twoDigits(thousand)} Thousand`);
   if (rest) parts.push(threeDigits(rest));
-  return `${parts.join(' ')} Rupees Only`;
+  return `Rupees ${parts.join(' ')} Only`;
 }
 
 /**
@@ -75,6 +79,7 @@ function generatePayslipPDF({
   employeeName,
   department,
   designation,
+  workLocation,
   month,
   year,
   earnings = [],
@@ -101,158 +106,198 @@ function generatePayslipPDF({
   const innerW = pageWidth - margin * 2;
   let y = margin;
 
-  // ---- Header: logo box + period band ----
-  const logoW = 90;
-  const logoH = 40;
+  // ---- Header: EarnWealth logo on left + Legal Name & Pune Address on right ----
+  const logoW = 92;
+  const logoH = 46;
   doc.save();
-  doc.rect(margin, y, logoW, logoH).lineWidth(0.5).strokeColor('#c00000').stroke();
+  doc.rect(margin, y, logoW, logoH).lineWidth(0.75).strokeColor('#c00000').stroke();
   doc.font('Helvetica-Bold').fontSize(11).fillColor('#c00000');
-  doc.text(COMPANY_NAME, margin + 6, y + 12, { width: logoW - 12, align: 'center' });
+  doc.text(COMPANY_NAME.toUpperCase(), margin + 4, y + 12, { width: logoW - 8, align: 'center' });
   doc.font('Helvetica-Oblique').fontSize(8).fillColor('#8a0000');
-  doc.text(COMPANY_TAGLINE, margin + 6, y + 27, { width: logoW - 12, align: 'center' });
+  doc.text(COMPANY_TAGLINE, margin + 4, y + 28, { width: logoW - 8, align: 'center' });
   doc.restore();
 
-  const periodX = margin + logoW + 12;
-  doc.fillColor(HEADER_YELLOW).rect(periodX, y + 8, innerW - logoW - 12, 24).fill();
-  doc.fillColor('#111111').font('Helvetica-Bold').fontSize(13);
-  doc.text(`Month - ${MONTHS_SHORT[month - 1] || month} ${year}`, periodX, y + 15, {
-    width: innerW - logoW - 12,
-    align: 'center',
-  });
+  const addrX = margin + logoW + 18;
+  const addrW = innerW - logoW - 18;
+  doc.font('Helvetica-Bold').fontSize(13).fillColor('#111111');
+  doc.text(COMPANY_LEGAL_NAME, addrX, y + 2, { width: addrW });
+  doc.font('Helvetica').fontSize(9.5).fillColor('#222222');
+  doc.text(COMPANY_ADDRESS_LINE1, addrX, y + 20, { width: addrW });
+  doc.text(COMPANY_ADDRESS_LINE2, addrX, y + 33, { width: addrW });
 
   y += logoH + 14;
 
-  // ---- Employee info grid (two columns) ----
-  const colX = margin + innerW * 0.52;
-  const rowH = 15;
-  const labelW = 96;
+  // ---- Payslip Title ----
+  doc.font('Helvetica-Bold').fontSize(12).fillColor('#111111');
+  doc.text(`Payslip for ${MONTHS_SHORT[month - 1] || month}-${year}`, margin, y, {
+    width: innerW,
+    align: 'center',
+  });
+  y += 22;
 
-  const uanEsicDisplay = [uan, esicNumber].filter(Boolean).join(' / ') || '—';
-  const bankDisplay = [bankName, accountNumber].filter(Boolean).join(' — ') || '—';
+  // ---- Boxed 2-column Employee Info Table ----
+  const infoTop = y;
+  const halfInfoW = innerW / 2;
+  const leftLabelW = 92;
+  const rightLabelW = 112;
+  const infoRowH = 16;
 
   const infoLeft = [
     ['Employee Name', employeeName || '—'],
     ['Employee ID', employeeCode || '—'],
     ['Designation', designation || '—'],
     ['Department', department || '—'],
-    ['Worked / Paid Days', workedDays != null ? String(workedDays) : '—'],
-    ['Net Payable', `${CURRENCY_SYMBOL} ${formatCurrency(netPay)}`],
+    ['Date of Joining', fmtDate(dateOfJoining)],
+    ['ESI Number', esicNumber || 'N/A'],
+    ['PAN', pan || '—'],
   ];
   const infoRight = [
-    ['Date Of Joining', fmtDate(dateOfJoining)],
-    ['LOP Days', lopDays != null ? String(lopDays) : '—'],
-    ['UAN / ESIC No.', uanEsicDisplay],
-    ['Bank / A/C Number', bankDisplay],
-    ['PAN Number', pan || '—'],
-    ['PF No.', uan || '—'],
+    ['PF No', uan || '—'],
+    ['UAN', uan || '—'],
+    ['Work Location', workLocation || 'Pune'],
+    ['LOP Days', lopDays != null ? Number(lopDays).toFixed(2) : '0.00'],
+    ['Worked Days/Paid Days', workedDays != null ? Number(workedDays).toFixed(2) : '—'],
+    ['Bank A/c No', accountNumber || '—'],
   ];
 
-  const infoY = y;
+  const infoRowsCount = Math.max(infoLeft.length, infoRight.length);
+  const infoBoxH = infoRowsCount * infoRowH + 10;
 
-  // Draw both columns of the info grid at their computed rows:
+  doc.save();
+  doc.rect(margin, infoTop, innerW, infoBoxH).lineWidth(1).strokeColor('#111111').stroke();
+  doc.moveTo(margin + halfInfoW, infoTop).lineTo(margin + halfInfoW, infoTop + infoBoxH).lineWidth(0.75).strokeColor('#111111').stroke();
+  doc.restore();
+
   infoLeft.forEach((pair, i) => {
-    const rowY = infoY + i * rowH;
-    doc.font('Helvetica-Bold').fontSize(8.5).fillColor('#111111');
-    doc.text(`${pair[0]} :`, margin, rowY, { width: labelW, continued: false });
+    const rowY = infoTop + 6 + i * infoRowH;
     doc.font('Helvetica').fontSize(8.5).fillColor('#111111');
-    doc.text(pair[1], margin + labelW, rowY, { width: colX - (margin + labelW) - 4 });
+    doc.text(pair[0], margin + 6, rowY, { width: leftLabelW - 8 });
+    doc.text(':', margin + leftLabelW - 2, rowY, { width: 8 });
+    doc.text(pair[1], margin + leftLabelW + 8, rowY, { width: halfInfoW - leftLabelW - 14 });
   });
   infoRight.forEach((pair, i) => {
-    const rowY = infoY + i * rowH;
-    doc.font('Helvetica-Bold').fontSize(8.5).fillColor('#111111');
-    doc.text(`${pair[0]} :`, colX, rowY, { width: labelW, continued: false });
+    const rowY = infoTop + 6 + i * infoRowH;
+    const rx = margin + halfInfoW;
     doc.font('Helvetica').fontSize(8.5).fillColor('#111111');
-    doc.text(pair[1], colX + labelW, rowY, { width: Math.max(40, pageWidth - margin - (colX + labelW) - 4) });
+    doc.text(pair[0], rx + 6, rowY, { width: rightLabelW - 8 });
+    doc.text(':', rx + rightLabelW - 2, rowY, { width: 8 });
+    doc.text(pair[1], rx + rightLabelW + 8, rowY, { width: halfInfoW - rightLabelW - 14 });
   });
-  y = infoY + infoLeft.length * rowH + 10;
 
-  doc.moveTo(margin, y).lineTo(pageWidth - margin, y).strokeColor('#bbbbbb').lineWidth(0.5).stroke();
-  y += 10;
+  y = infoTop + infoBoxH + 12;
 
-  // ---- Earnings / Deductions side by side ----
-  const halfGap = 12;
-  const halfW = (innerW - halfGap) / 2;
-  const eLabelW = halfW * 0.62;
-  const eAmountW = halfW - eLabelW;
-
-  const drawTable = (title, rows, tx, total, totalBg, totalText) => {
-    doc.fillColor(RED_BG).rect(tx, y, halfW, 16).fill();
-    doc.font('Helvetica-Bold').fontSize(9).fillColor(RED);
-    doc.text(title, tx + 6, y + 5, { width: eLabelW });
-    doc.text('Amount', tx + eLabelW + 4, y + 5, { width: eAmountW - 8, align: 'right' });
-    let ty = y + 16;
-
-    rows.forEach((row, i) => {
-      const rowY = ty + i * 15;
-      if (i % 2 === 1) doc.fillColor('#f7f7f7').rect(tx, rowY, halfW, 15).fill();
-      doc.font('Helvetica').fontSize(8.5).fillColor('#111111');
-      doc.text(String(row.name || ''), tx + 6, rowY + 4, { width: eLabelW - 10 });
-      doc.text(formatCurrency(row.amount), tx + eLabelW + 4, rowY + 4, { width: eAmountW - 8, align: 'right' });
-    });
-    ty += Math.max(rows.length, 1) * 15;
-
-    doc.fillColor(totalBg).rect(tx, ty, halfW, 16).fill();
-    doc.font('Helvetica-Bold').fontSize(9).fillColor(totalText);
-    doc.text(title === 'Earnings' ? 'Total Earnings' : 'Total Deductions', tx + 6, ty + 4, { width: eLabelW });
-    doc.text(formatCurrency(total), tx + eLabelW + 4, ty + 4, { width: eAmountW - 8, align: 'right' });
-    return ty + 16;
-  };
-
+  // ---- Unified Boxed Earnings & Deductions Table ----
   const eRows = earnings.map((e) => ({ name: e.name, amount: num(e.amount) }));
   const dRows = deductions.map((d) => ({ name: d.name, amount: num(d.amount) }));
+  const bodyRowsCount = Math.max(eRows.length, dRows.length, 1);
 
-  const earningsBottom = drawTable('Earnings', eRows, margin, grossEarnings, GREEN_BG, GREEN);
-  const deductionsBottom = drawTable('Deductions', dRows, margin + halfW + halfGap, totalDeductions, RED_BG, RED);
-  y = Math.max(earningsBottom, deductionsBottom) + 10;
+  const halfW = innerW / 2;
+  const labelColW = halfW * 0.64;
+  const amtColW = halfW - labelColW;
+  const headerH = 20;
+  const itemRowH = 16;
+  const totalRowH = 18;
+  const tableTop = y;
+  const bodyH = bodyRowsCount * itemRowH + 6;
+  const tableH = headerH + bodyH + totalRowH;
 
-  // ---- Employer contributions (reference only) ----
+  // Header row
+  doc.save();
+  doc.rect(margin, tableTop, innerW, tableH).lineWidth(1).strokeColor('#111111').stroke();
+  doc.moveTo(margin, tableTop + headerH).lineTo(margin + innerW, tableTop + headerH).lineWidth(0.75).strokeColor('#111111').stroke();
+  doc.moveTo(margin, tableTop + headerH + bodyH).lineTo(margin + innerW, tableTop + headerH + bodyH).lineWidth(0.75).strokeColor('#111111').stroke();
+  doc.moveTo(margin + halfW, tableTop).lineTo(margin + halfW, tableTop + tableH).lineWidth(0.75).strokeColor('#111111').stroke();
+  doc.restore();
+
+  doc.font('Helvetica-Bold').fontSize(9).fillColor('#111111');
+  doc.text('Earnings', margin + 6, tableTop + 5, { width: labelColW - 8 });
+  doc.text('Amount (Rs)', margin + labelColW, tableTop + 5, { width: amtColW - 8, align: 'right' });
+  doc.text('Deductions', margin + halfW + 6, tableTop + 5, { width: labelColW - 8 });
+  doc.text('Amount (Rs)', margin + halfW + labelColW, tableTop + 5, { width: amtColW - 8, align: 'right' });
+
+  for (let i = 0; i < bodyRowsCount; i += 1) {
+    const rowY = tableTop + headerH + 4 + i * itemRowH;
+    const eItem = eRows[i];
+    const dItem = dRows[i];
+    doc.font('Helvetica').fontSize(8.5).fillColor('#111111');
+    if (eItem) {
+      doc.text(String(eItem.name || ''), margin + 6, rowY, { width: labelColW - 10 });
+      doc.text(formatAmount2(eItem.amount), margin + labelColW, rowY, { width: amtColW - 8, align: 'right' });
+    }
+    if (dItem) {
+      doc.text(String(dItem.name || ''), margin + halfW + 6, rowY, { width: labelColW - 10 });
+      doc.text(formatAmount2(dItem.amount), margin + halfW + labelColW, rowY, { width: amtColW - 8, align: 'right' });
+    }
+  }
+
+  // Totals row
+  const totY = tableTop + headerH + bodyH + 4;
+  doc.font('Helvetica-Bold').fontSize(9.5).fillColor('#111111');
+  doc.text(formatAmount2(grossEarnings), margin + labelColW, totY, { width: amtColW - 8, align: 'right' });
+  doc.text(formatAmount2(totalDeductions), margin + halfW + labelColW, totY, { width: amtColW - 8, align: 'right' });
+
+  // ---- Attached Net Pay Summary Box ----
+  const summaryTop = tableTop + tableH;
+  const summaryH = 58;
+  doc.save();
+  doc.rect(margin, summaryTop, innerW, summaryH).lineWidth(1).strokeColor('#111111').stroke();
+  doc.restore();
+
+  const sumLabelW = 108;
+  const sumRows = [
+    ['Net Pay', formatAmount2(netPay)],
+    ['Amount in Words', numberToIndianWords(netPay)],
+    ['Mode of Payment', bankName ? `Bank Transfer (${bankName})` : 'Bank Transfer'],
+  ];
+  sumRows.forEach((pair, i) => {
+    const rowY = summaryTop + 7 + i * 16;
+    doc.font('Helvetica-Bold').fontSize(9).fillColor('#111111');
+    doc.text(pair[0], margin + 6, rowY, { width: sumLabelW - 8 });
+    doc.text(':', margin + sumLabelW - 2, rowY, { width: 8 });
+    doc.font('Helvetica').fontSize(9).fillColor('#111111');
+    doc.text(pair[1], margin + sumLabelW + 8, rowY, { width: innerW - sumLabelW - 16 });
+  });
+
+  y = summaryTop + summaryH + 14;
+
+  // ---- Employer contributions (reference only, if present) ----
   if (employerContributions.length) {
-    doc.font('Helvetica-Bold').fontSize(8.5).fillColor(GRAY);
-    doc.text('Employer contributions (reference only, not deducted from net pay):', margin, y, { width: innerW });
+    doc.font('Helvetica-Bold').fontSize(8).fillColor(GRAY);
+    doc.text('Employer Contributions (reference only, not deducted from Net Pay):', margin, y, { width: innerW });
     y += 11;
     doc.font('Helvetica').fontSize(8).fillColor(GRAY);
     employerContributions.forEach((c) => {
-      doc.text(`${c.name} :  ${formatCurrency(num(c.amount))} ${CURRENCY_SYMBOL}`, margin, y, { width: innerW });
+      doc.text(`${c.name} : ${CURRENCY_SYMBOL} ${formatCurrency(num(c.amount))}`, margin, y, { width: innerW });
       y += 11;
     });
-    y += 4;
+    y += 6;
   }
 
-  // ---- NETPAY band ----
-  doc.fillColor(GREEN_BG).rect(margin, y, innerW, 24).fill();
-  doc.font('Helvetica-Bold').fontSize(12).fillColor(GREEN);
-  doc.text('NETPAY', margin + 8, y + 6, { width: 120 });
-  doc.text(`${CURRENCY_SYMBOL} ${formatCurrency(netPay)}`, pageWidth - margin - 188, y + 6, { width: 180, align: 'right' });
-  y += 28;
-  doc.font('Helvetica-Oblique').fontSize(8.5).fillColor('#333333');
-  doc.text(`In words: ${numberToIndianWords(netPay)}`, margin, y, { width: innerW });
-  y += 16;
+  // ---- Note ----
+  doc.font('Helvetica-Bold').fontSize(9).fillColor('#111111');
+  doc.text('Note :', margin, y, { width: innerW });
+  y += 13;
+  doc.font('Helvetica').fontSize(8.5).fillColor('#222222');
+  doc.text('" This payslip is computer generated, hence no signature is required"', margin, y, { width: innerW });
 
-  // ---- Notes (PF / ESIC computation rules) ----
   if (notes && String(notes).trim()) {
-    doc.font('Helvetica-Bold').fontSize(9).fillColor('#111111');
-    doc.text('Note -', margin, y, { width: innerW });
-    y += 12;
-    doc.font('Helvetica').fontSize(8).fillColor('#333333');
+    y += 16;
+    doc.font('Helvetica').fontSize(7.5).fillColor(GRAY);
     String(notes)
       .split('\n')
       .filter((ln) => ln.trim())
       .forEach((ln) => {
         doc.text(ln.trim(), margin, y, { width: innerW });
-        y += 11;
+        y += 10;
       });
-    y += 4;
   }
 
-  // ---- Footer ----
-  y += 6;
-  doc.font('Helvetica').fontSize(7).fillColor('#888888');
-  doc.text(
-    `Generated ${payslipGeneratedAt ? fmtDate(payslipGeneratedAt) : ''} · ${MONTHS_FULL[month - 1] || ''} ${year} · ${COMPANY_NAME} — Confidential, for employee use only.`,
-    margin,
-    y,
-    { width: innerW }
-  );
+  // ---- Subtle generation stamp ----
+  if (payslipGeneratedAt) {
+    y += 8;
+    doc.font('Helvetica').fontSize(7).fillColor('#888888');
+    doc.text(`Generated ${fmtDate(payslipGeneratedAt)}`, margin, y, { width: innerW });
+  }
 
   return new Promise((resolve) => {
     doc.end();

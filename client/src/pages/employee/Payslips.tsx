@@ -2,7 +2,7 @@ import { useState, useEffect } from 'react';
 import DashboardShell from '../../components/layout/DashboardShell';
 import Header from '../../components/layout/Header';
 import { useAuth } from '../../contexts/AuthContext';
-import { payrollService, PayslipItem, PayrollRecordItem } from '../../services/payroll.service';
+import { payrollService, PayslipItem } from '../../services/payroll.service';
 import toast from 'react-hot-toast';
 
 const MONTH_NAMES = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
@@ -21,7 +21,7 @@ export default function EmployeePayslipsPage() {
     if (!val) return '—';
     const num = parseFloat(val);
     if (isNaN(num)) return val;
-    return new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', maximumFractionDigits: 0 }).format(num);
+    return new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(num);
   };
 
   const fetchPayslips = async () => {
@@ -80,51 +80,91 @@ export default function EmployeePayslipsPage() {
     }
   };
 
-  const renderPayrollDetails = (payroll: PayrollRecordItem) => (
-    <div>
-      <h4 className="text-[13px] font-medium text-slate-700 mb-2">Salary Components</h4>
-      <div className="overflow-x-auto">
-        <table className="w-full">
-          <thead className="bg-slate-50">
-            <tr>
-              <th className="px-4 py-2 text-left text-[12px] font-medium text-slate-500 uppercase">Name</th>
-              <th className="px-4 py-2 text-left text-[12px] font-medium text-slate-500 uppercase">Type</th>
-              <th className="px-4 py-2 text-right text-[12px] font-medium text-slate-500 uppercase">Amount</th>
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-slate-200">
-            {payroll.components.map((comp) => (
-              <tr key={comp.id}>
-                <td className="px-4 py-3 text-[13px] text-slate-900">{comp.name}</td>
-                <td className="px-4 py-3">
-                  <span className={`text-xs px-2 py-0.5 rounded-full font-medium ${
-                    comp.type === 'EARNING' ? 'bg-emerald-100 text-emerald-700' : 'bg-red-100 text-red-700'
-                  }`}>
-                    {comp.type}
-                  </span>
-                </td>
-                <td className="px-4 py-3 text-[13px] text-slate-900 text-right">{formatCurrency(comp.amount)}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
+  const renderPayrollDetails = (payslip: PayslipItem) => {
+    const payroll = payslip.payroll;
+    if (!payroll) return null;
+    const earnings = payroll.components.filter((c) => c.type === 'EARNING');
+    const deductions = payroll.components.filter((c) => c.type === 'DEDUCTION');
+    const info = payslip.employeeInfo;
+    return (
+      <div>
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+          {/* Earnings */}
+          <div className="lg:col-span-4 border border-slate-200 rounded-lg overflow-hidden">
+            <div className="px-4 py-2.5 bg-white border-b border-slate-200 text-[13px] font-medium text-slate-700">
+              Earnings
+            </div>
+            <div className="divide-y divide-slate-100">
+              {earnings.length === 0 ? (
+                <div className="px-4 py-3 text-[12px] text-slate-400">No earnings</div>
+              ) : (
+                earnings.map((comp) => (
+                  <div key={comp.id} className="px-4 py-2.5 flex items-center justify-between gap-2 text-[13px]">
+                    <span className="text-slate-700">{comp.name}</span>
+                    <span className="text-slate-900 font-medium tabular-nums">{formatCurrency(comp.amount)}</span>
+                  </div>
+                ))
+              )}
+              <div className="px-4 py-2.5 bg-slate-50 flex items-center justify-between gap-2 text-[13px] font-semibold">
+                <span className="text-slate-800">Gross Earning</span>
+                <span className="text-slate-900 tabular-nums">{formatCurrency(payroll.grossEarnings)}</span>
+              </div>
+            </div>
+          </div>
+
+          {/* Deductions */}
+          <div className="lg:col-span-4 border border-slate-200 rounded-lg overflow-hidden">
+            <div className="px-4 py-2.5 bg-white border-b border-slate-200 text-[13px] font-medium text-slate-700">
+              Deductions
+            </div>
+            <div className="divide-y divide-slate-100">
+              {deductions.length === 0 ? (
+                <div className="px-4 py-3 text-[12px] text-slate-400">No deductions</div>
+              ) : (
+                deductions.map((comp) => (
+                  <div key={comp.id} className="px-4 py-2.5 flex items-center justify-between gap-2 text-[13px]">
+                    <span className="text-slate-700">{comp.name}</span>
+                    <span className="text-slate-900 font-medium tabular-nums">{formatCurrency(comp.amount)}</span>
+                  </div>
+                ))
+              )}
+              <div className="px-4 py-2.5 bg-slate-50 flex items-center justify-between gap-2 text-[13px] font-semibold">
+                <span className="text-slate-800">Gross Deductions</span>
+                <span className="text-slate-900 tabular-nums">{formatCurrency(payroll.totalDeductions)}</span>
+              </div>
+            </div>
+          </div>
+
+          {/* Other Information */}
+          <div className="lg:col-span-4 bg-slate-50 border border-slate-200 rounded-lg p-4">
+            <h4 className="text-[14px] font-medium text-slate-800 mb-3">Other Information</h4>
+            <div className="space-y-3">
+              <div>
+                <p className="text-[13px] font-medium text-slate-900">{info?.bankName || '—'}</p>
+                <p className="text-[10px] uppercase tracking-wider text-slate-500">BANK NAME</p>
+              </div>
+              <div>
+                <p className="text-[13px] font-medium text-slate-900 tabular-nums">{info?.accountNumber || '—'}</p>
+                <p className="text-[10px] uppercase tracking-wider text-slate-500">A/C #</p>
+              </div>
+              {info?.workLocation && (
+                <div>
+                  <p className="text-[13px] font-medium text-slate-900">{info.workLocation}</p>
+                  <p className="text-[10px] uppercase tracking-wider text-slate-500">WORK LOCATION</p>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+
+        {/* Take home banner */}
+        <div className="mt-5 bg-slate-50 border border-slate-200 rounded-lg py-3 px-4 flex items-center justify-center gap-6">
+          <span className="text-[13px] text-slate-600">Take home</span>
+          <span className="text-[15px] font-bold text-slate-900 tabular-nums">{formatCurrency(payroll.netPay)}</span>
+        </div>
       </div>
-      <div className="bg-slate-50 rounded-lg p-4 mt-4">
-        <div className="flex justify-between mb-1">
-          <span className="text-[13px] text-slate-600">Gross Earnings</span>
-          <span className="text-[13px] font-medium text-slate-900">{formatCurrency(payroll.grossEarnings)}</span>
-        </div>
-        <div className="flex justify-between mb-1">
-          <span className="text-[13px] text-slate-600">Total Deductions</span>
-          <span className="text-[13px] font-medium text-slate-900">{formatCurrency(payroll.totalDeductions)}</span>
-        </div>
-        <div className="border-t border-slate-200 pt-1 mt-1 flex justify-between">
-          <span className="text-[13px] font-semibold text-slate-900">Net Pay</span>
-          <span className="text-[13px] font-bold text-slate-900">{formatCurrency(payroll.netPay)}</span>
-        </div>
-      </div>
-    </div>
-  );
+    );
+  };
 
   const DownloadButton = ({ payslip }: { payslip: PayslipItem }) => {
     const isApproved = ['APPROVED', 'LOCKED', 'PAID'].includes(payslip.payroll?.status || '');
@@ -313,20 +353,20 @@ export default function EmployeePayslipsPage() {
         </div>
       </div>
 
-      {/* Payslip Detail Modal */}
+      {/* Payslip Quick View Modal */}
       {selectedPayslip && selectedPayslip.payroll && (
         <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4">
-          <div className="bg-white rounded-xl shadow-xl max-w-2xl w-full max-h-[90vh] overflow-y-auto">
+          <div className="bg-white rounded-xl shadow-xl max-w-4xl w-full max-h-[90vh] overflow-y-auto">
             <div className="px-4 py-4 sm:px-6 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
               <div>
-                <h3 className="text-[15px] font-semibold text-slate-900">
-                  Payslip — {MONTH_NAMES[selectedPayslip.month - 1]} {selectedPayslip.year}
+                <h3 className="text-[16px] font-semibold text-slate-900">
+                  {MONTH_NAMES[selectedPayslip.month - 1]} Payslip - Quick view
                 </h3>
                 <p className="text-xs text-slate-500 mt-0.5">
-                  Generated: {new Date(selectedPayslip.generatedAt).toLocaleDateString('en-IN')}
+                  {selectedPayslip.year} · Generated {new Date(selectedPayslip.generatedAt).toLocaleDateString('en-IN')}
                 </p>
               </div>
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-3">
                 <DownloadButton payslip={selectedPayslip} />
                 <button onClick={() => setSelectedPayslip(null)} className="text-slate-400 hover:text-slate-600">
                   <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
@@ -336,7 +376,7 @@ export default function EmployeePayslipsPage() {
               </div>
             </div>
             <div className="p-6">
-              {renderPayrollDetails(selectedPayslip.payroll)}
+              {renderPayrollDetails(selectedPayslip)}
             </div>
           </div>
         </div>

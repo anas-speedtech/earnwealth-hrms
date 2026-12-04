@@ -2745,7 +2745,51 @@ class PayrollService {
       throw new AppError(PayrollErrorCodes.PAYSLIP_NOT_FOUND, 'Payslip not found for this period.', 404);
     }
 
-    return this.formatPayslip(payslip);
+    const employeeInfo = await this.getEmployeeQuickViewInfo(prismaClient, profile.id);
+    return {
+      ...this.formatPayslip(payslip),
+      employeeInfo,
+    };
+  }
+
+  static async getEmployeeQuickViewInfo(prismaClient, profileId) {
+    const [profile, statutory] = await Promise.all([
+      prismaClient.employeeProfile.findUnique({
+        where: { id: profileId },
+        select: { id: true, userId: true, employeeCode: true, firstName: true, lastName: true },
+      }),
+      prismaClient.employeePayrollProfile?.findUnique
+        ? prismaClient.employeePayrollProfile.findUnique({
+            where: { employeeId: profileId },
+            select: { bankName: true, bankAccountMasked: true, workLocation: true },
+          }).catch(() => null)
+        : null,
+    ]);
+    let bankName = statutory?.bankName || null;
+    let accountNumber = statutory?.bankAccountMasked || null;
+    if (profile?.userId != null && (!bankName || !accountNumber) && prismaClient.$queryRawUnsafe) {
+      const legacy = await prismaClient.employee.findUnique({
+        where: { userId: profile.userId },
+        select: { id: true },
+      }).catch(() => null);
+      if (legacy?.id != null) {
+        const bankRows = await prismaClient.$queryRawUnsafe(
+          'SELECT bankName, accountNumber FROM payout_details WHERE employeeId = ? LIMIT 1',
+          Number(legacy.id)
+        ).catch(() => []);
+        if (bankRows && bankRows.length) {
+          bankName = bankName || bankRows[0].bankName || null;
+          accountNumber = accountNumber || bankRows[0].accountNumber || null;
+        }
+      }
+    }
+    return {
+      employeeCode: profile?.employeeCode || null,
+      employeeName: profile ? `${profile.firstName || ''} ${profile.lastName || ''}`.trim() : null,
+      bankName,
+      accountNumber,
+      workLocation: statutory?.workLocation || null,
+    };
   }
 
   static async listMyPayslips(reqUser) {
@@ -2756,24 +2800,30 @@ class PayrollService {
 
     const prismaClient = getPrisma();
 
-    const payslips = await prismaClient.payslip.findMany({
-      where: { employeeId: profile.id },
-      orderBy: [{ year: 'desc' }, { month: 'desc' }],
-      include: {
-        payrollRecord: {
-          select: {
-            status: true,
-            grossEarnings: true,
-            totalDeductions: true,
-            netPay: true,
-            components: { orderBy: { sortOrder: 'asc' } },
+    const [payslips, employeeInfo] = await Promise.all([
+      prismaClient.payslip.findMany({
+        where: { employeeId: profile.id },
+        orderBy: [{ year: 'desc' }, { month: 'desc' }],
+        include: {
+          payrollRecord: {
+            select: {
+              status: true,
+              grossEarnings: true,
+              totalDeductions: true,
+              netPay: true,
+              components: { orderBy: { sortOrder: 'asc' } },
+            },
           },
         },
-      },
-    });
+      }),
+      this.getEmployeeQuickViewInfo(prismaClient, profile.id),
+    ]);
 
     return {
-      payslips: payslips.map((p) => this.formatPayslip(p)),
+      payslips: payslips.map((p) => ({
+        ...this.formatPayslip(p),
+        employeeInfo,
+      })),
     };
   }
 
@@ -2988,20 +3038,20 @@ class PayrollService {
     const statutoryProfile = prismaClient.employeePayrollProfile?.findUnique
       ? await prismaClient.employeePayrollProfile.findUnique({
           where: { employeeId: payroll.employeeId },
-          select: { uan: true, esicNumber: true, pan: true },
+          select: { uan: true, esicNumber: true, pan: true, workLocation: true, bankName: true, bankAccountMasked: true },
         }).catch(() => null)
       : null;
 
-    let bankName = null;
-    let accountNumber = null;
+    let bankName = statutoryProfile?.bankName || null;
+    let accountNumber = statutoryProfile?.bankAccountMasked || null;
     if (legacyEmployeeId != null && prismaClient.$queryRawUnsafe) {
       const bankRows = await prismaClient.$queryRawUnsafe(
         'SELECT bankName, accountNumber FROM payout_details WHERE employeeId = ? LIMIT 1',
         Number(legacyEmployeeId)
       ).catch(() => []);
       if (bankRows && bankRows.length) {
-        bankName = bankRows[0].bankName || null;
-        accountNumber = bankRows[0].accountNumber || null;
+        bankName = bankRows[0].bankName || bankName || null;
+        accountNumber = bankRows[0].accountNumber || accountNumber || null;
       }
     }
 
@@ -3026,6 +3076,7 @@ class PayrollService {
         : '—',
       department: departmentRow?.name || undefined,
       designation: designationRow?.name || undefined,
+      workLocation: statutoryProfile?.workLocation || undefined,
       month: payroll.month,
       year: payroll.year,
       grossEarnings: payroll.grossEarnings,
