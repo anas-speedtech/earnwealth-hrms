@@ -589,17 +589,29 @@ router.post(
   }
 );
 
+const componentAdditionSchema = z.object({
+  payheadCode: z.string().max(40).optional().nullable(),
+  name: z.string().min(1).max(100),
+  type: z.enum(['EARNING', 'DEDUCTION']),
+  amount: z.coerce.number().min(0),
+});
+
 router.put(
   '/payroll/records/:id/components',
   authenticate,
   authorize(Role.SUPER_ADMIN, Role.HR_ADMIN),
-  validateBody(z.object({ overrides: z.array(componentOverrideSchema) })),
+  validateBody(z.object({
+    overrides: z.array(componentOverrideSchema).optional().default([]),
+    additions: z.array(componentAdditionSchema).optional().default([]),
+    removals: z.array(intId).optional().default([]),
+  })),
   async (req, res, next) => {
     try {
       const result = await PayrollService.updatePayrollComponents(
         req.user,
         req.params.id,
-        req.body.overrides
+        req.body.overrides,
+        { additions: req.body.additions, removals: req.body.removals }
       );
       res.json({ data: result });
     } catch (err) {

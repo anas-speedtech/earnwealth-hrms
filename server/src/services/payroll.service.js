@@ -1889,7 +1889,19 @@ class PayrollService {
       throw new AppError(PayrollErrorCodes.PAYROLL_ALREADY_EXISTS, 'Payroll already exists for this period.', 409);
     }
 
-    const unproratedComponents = await this.computeComponents(prismaClient, salaryStructure, month, year);
+    const rawUnproratedComponents = await this.computeComponents(prismaClient, salaryStructure, month, year);
+    const isTeamStructure = Boolean(salaryStructure.isFrozen)
+      || (salaryStructure.components || []).some((c) => Boolean(c.payheadCode));
+    const codeByCompId = new Map(
+      (salaryStructure.components || []).map((c) => [c.id, c.payheadCode || ''])
+    );
+    const unproratedComponents = isTeamStructure
+      ? rawUnproratedComponents.map((c) => {
+          const code = String(codeByCompId.get(c.salaryComponentId) || '').toUpperCase();
+          const isEmployer = /employer/i.test(c.name || '') || /_ER$/.test(code) || /EMPLOYER/.test(code);
+          return isEmployer ? { ...c, type: 'MEMO' } : c;
+        })
+      : rawUnproratedComponents;
     const attendanceInputs = applyAttendanceProration
       ? await this.getAttendancePayrollInputs(reqUser, String(profileId), month, year, period?.id)
       : null;
@@ -1903,6 +1915,7 @@ class PayrollService {
     const statutoryRules = readSalaryRulesRow(await this.getSalaryRulesRow(prismaClient));
     const statutory = await this.applyStatutoryComponents(
       prismaClient, payrollProfile, baseComponents, fullMonthGross, month, year, statutoryRules,
+      { preserveStructureStatutory: isTeamStructure },
     );
     // Loans / reimbursements / one-time adjustments are keyed by the profile id.
     const adjustments = await this.applyPayrollAdjustments(prismaClient, profileId, statutory.components, month, year);
@@ -2102,15 +2115,16 @@ class PayrollService {
     return { created, skipped };
   }
 
-  static async updatePayrollComponents(reqUser, payrollId, componentOverrides) {
+  static async updatePayrollComponents(reqUser, payrollId, componentOverrides = [], { additions = [], removals = [] } = {}) {
     if (!this.canManagePayroll(reqUser)) {
       throw new AppError(AppErrorCodes.FORBIDDEN, 'You do not have permission to modify payroll.', 403);
     }
 
     const prismaClient = getPrisma();
+    const id = parseInt(payrollId, 10);
 
     const payroll = await prismaClient.payrollRecord.findUnique({
-      where: { id: parseInt(payrollId, 10) },
+      where: { id },
       include: { components: true },
     });
 
@@ -2120,29 +2134,57 @@ class PayrollService {
 
     this.assertPayrollRecordMutable(payroll, 'modify');
 
-    let grossEarnings = 0;
-    let totalDeductions = 0;
+    if (removals.length > 0) {
+      const removalIds = removals.map((r) => Number(r)).filter((r) => Number.isFinite(r) && r > 0);
+      if (removalIds.length > 0) {
+        await prismaClient.payrollComponent.deleteMany({
+          where: { payrollRecordId: id, id: { in: removalIds } },
+        });
+      }
+    }
 
     for (const override of componentOverrides) {
-      const component = payroll.components.find((c) => c.id === override.id);
+      const component = payroll.components.find((c) => c.id === Number(override.id));
       if (!component) continue;
-
-      const newAmount = override.amount !== undefined ? override.amount : component.amount;
-
+      const newAmount = override.amount !== undefined ? Number(override.amount) : Number(component.amount);
       await prismaClient.payrollComponent.update({
         where: { id: component.id },
         data: { amount: newAmount },
       });
+    }
 
-      if (component.type === 'EARNING') {
-        grossEarnings += Number(newAmount);
-      } else {
-        totalDeductions += Number(newAmount);
+    if (additions.length > 0) {
+      const maxSort = payroll.components.reduce((m, c) => Math.max(m, Number(c.sortOrder) || 0), 0);
+      for (let i = 0; i < additions.length; i += 1) {
+        const item = additions[i];
+        await prismaClient.payrollComponent.create({
+          data: {
+            payrollRecordId: id,
+            salaryComponentId: null,
+            payheadCode: item.payheadCode ? String(item.payheadCode).trim().toUpperCase() : null,
+            name: String(item.name).trim(),
+            type: item.type === 'DEDUCTION' ? 'DEDUCTION' : 'EARNING',
+            amount: Math.round((Number(item.amount) || 0) * 100) / 100,
+            sortOrder: maxSort + 1 + i,
+          },
+        });
       }
     }
 
+    const latestComponents = await prismaClient.payrollComponent.findMany({
+      where: { payrollRecordId: id },
+      orderBy: { sortOrder: 'asc' },
+    });
+
+    const grossEarnings = latestComponents
+      .filter((c) => c.type === 'EARNING')
+      .reduce((sum, c) => sum + Number(c.amount), 0);
+    const totalDeductions = latestComponents
+      .filter((c) => c.type === 'DEDUCTION')
+      .reduce((sum, c) => sum + Number(c.amount), 0);
+
     const updated = await prismaClient.payrollRecord.update({
-      where: { id: parseInt(payrollId, 10) },
+      where: { id },
       data: { grossEarnings, totalDeductions, netPay: grossEarnings - totalDeductions },
       include: { components: { orderBy: { sortOrder: 'asc' } } },
     });
@@ -3833,7 +3875,7 @@ class PayrollService {
    * @param components the EARNED (possibly prorated) component set
    * @param fullMonthGross the un-prorated Gross, used for ESIC eligibility
    */
-  static async applyStatutoryComponents(prismaClient, payrollProfile, components, fullMonthGross, month, year, rules = {}) {
+  static async applyStatutoryComponents(prismaClient, payrollProfile, components, fullMonthGross, month, year, rules = {}, options = {}) {
     const asOf = new Date(Date.UTC(year, month - 1, 1));
     const settings = await prismaClient.payrollStatutorySetting.findMany({
       where: { isActive: true, effectiveFrom: { lte: asOf }, OR: [{ effectiveTo: null }, { effectiveTo: { gte: asOf } }] },
@@ -3904,22 +3946,32 @@ class PayrollService {
     const emrESI = elig.esicApplies ? Math.ceil((gross * esiEmrRate) / 100 - 1e-9) : 0;
 
     // ---- Rebuild the statutory component set (single source of truth) ----
+    // When preserveStructureStatutory is true (frozen Team-Salary structures),
+    // respect PF / ESIC / PT already defined in the employee's structure
+    // instead of double-charging them.
+    const preserveStructure = Boolean(options?.preserveStructureStatutory);
+    const hasStructurePF = preserveStructure && components.some((c) => /(provident\s*fund|\bpf\b)/i.test(c.name || ''));
+    const hasStructureESI = preserveStructure && components.some((c) => /(esic|\besi\b)/i.test(c.name || ''));
+    const hasStructurePT = preserveStructure && components.some((c) => /(professional\s*tax|\bpt\b)/i.test(c.name || ''));
+
     // Drop any stale structural/statutory PF-ESI rows (old structures or
     // frozen duplicates) so an employee is never PF/ESIC-charged twice.
     const STATUTORY_PF_ESI = /^(Provident Fund|PF|ESI|ESIC)/i;
-    const result = components.filter((component) =>
-      component.type !== 'MEMO' && !(STATUTORY_PF_ESI.test(component.name || '') && component.type === 'DEDUCTION'));
+    const result = preserveStructure
+      ? [...components]
+      : components.filter((component) =>
+          component.type !== 'MEMO' && !(STATUTORY_PF_ESI.test(component.name || '') && component.type === 'DEDUCTION'));
     const push = (name, type, amount) => {
       result.push({ salaryComponentId: null, name, type, amount: round(amount), sortOrder: 900 + result.length });
     };
     // Emit rows only when the contribution actually applies — a not-applicable
     // PF/ESIC must not leave zero MEMO/DEDUCTION rows in the record (the
     // snapshot and the payslip stay clean).
-    if (payrollProfile?.pfApplicable !== false && empPF > 0) {
+    if (!hasStructurePF && payrollProfile?.pfApplicable !== false && empPF > 0) {
       push('Provident Fund (Employee)', 'DEDUCTION', empPF);
       if (emrPF > 0) push('Provident Fund (Employer)', 'MEMO', emrPF);
     }
-    if (elig.esicApplies && empESI > 0) {
+    if (!hasStructureESI && elig.esicApplies && empESI > 0) {
       push('ESI (Employee)', 'DEDUCTION', empESI);
       if (emrESI > 0) push('ESI (Employer)', 'MEMO', emrESI);
     }
@@ -3938,7 +3990,9 @@ class PayrollService {
     // not a silent default.
     const legacyPtRule = settingFor('PT', payrollProfile?.stateCode);
     const pt = await this.computeProfessionalTax(prismaClient, payrollProfile, gross, month, year, legacyPtRule, rules);
-    push('Professional Tax', 'DEDUCTION', pt.amount);
+    if (!hasStructurePT) {
+      push('Professional Tax', 'DEDUCTION', pt.amount);
+    }
     // Visible warning (not a silent 0): PT is skipped when the employee's
     // gender is missing (or, only when no company default state is set and
     // no stateless rule exists, the state) — surface it so HR fixes the

@@ -73,6 +73,9 @@ export default function HRPayrollPage() {
   const [detailComponents, setDetailComponents] = useState<PayrollRecordItem['components']>([]);
   const [detailSaving, setDetailSaving] = useState(false);
   const [detailDirty, setDetailDirty] = useState(false);
+  const [addHeaderCode, setAddHeaderCode] = useState('');
+  const [addHeaderAmount, setAddHeaderAmount] = useState('');
+  const [removedComponentIds, setRemovedComponentIds] = useState<string[]>([]);
 
   // Period-level lock dialog (password confirmation)
   const [lockDialogOpen, setLockDialogOpen] = useState(false);
@@ -175,7 +178,7 @@ export default function HRPayrollPage() {
   }, []);
 
   useEffect(() => {
-    if (activeTab === 'salary-headers' || activeTab === 'salary-structures') {
+    if (activeTab === 'salary-headers' || activeTab === 'salary-structures' || activeTab === 'prepare-payroll') {
       fetchPayheads();
     }
   }, [activeTab, fetchPayheads]);
@@ -503,6 +506,9 @@ export default function HRPayrollPage() {
     setDetailRecord(record);
     setDetailComponents(record.components);
     setDetailDirty(false);
+    setRemovedComponentIds([]);
+    setAddHeaderCode('');
+    setAddHeaderAmount('');
   };
 
   const handleDetailAmountChange = (index: number, raw: string) => {
@@ -512,16 +518,70 @@ export default function HRPayrollPage() {
     setDetailDirty(true);
   };
 
+  const handleAddDetailComponent = () => {
+    if (!addHeaderCode) {
+      toast.error('Select a salary header to add.');
+      return;
+    }
+    const header = payheads.find((p) => p.code === addHeaderCode);
+    if (!header) {
+      toast.error('Selected header was not found.');
+      return;
+    }
+    const amt = Number(addHeaderAmount);
+    if (!Number.isFinite(amt) || amt < 0) {
+      toast.error('Enter a valid non-negative amount.');
+      return;
+    }
+    setDetailComponents((prev) => [
+      ...prev,
+      {
+        id: '',
+        name: header.name,
+        type: header.type === 'DEDUCTION' ? 'DEDUCTION' : 'EARNING',
+        amount: String(Math.round(amt * 100) / 100),
+        sortOrder: 1000 + prev.length,
+        salaryComponentId: null,
+        payheadCode: header.code,
+      },
+    ]);
+    setAddHeaderCode('');
+    setAddHeaderAmount('');
+    setDetailDirty(true);
+  };
+
+  const handleRemoveDetailComponent = (index: number) => {
+    const target = detailComponents[index];
+    if (target?.id) {
+      setRemovedComponentIds((prev) => [...prev, target.id]);
+    }
+    setDetailComponents((prev) => prev.filter((_, i) => i !== index));
+    setDetailDirty(true);
+  };
+
   const handleDetailSave = async () => {
     if (!detailRecord || !detailDirty) return;
     const overrides = detailComponents
-      .filter((c) => c.id && Number(c.amount) !== Number(c.amount)) // will use original as base
-      .map((c) => ({ id: c.id, amount: Number(c.amount) }));
+      .filter((c) => Boolean(c.id))
+      .map((c) => ({ id: c.id, amount: Number(c.amount) || 0 }));
+    const additions = detailComponents
+      .filter((c) => !c.id)
+      .map((c) => ({
+        payheadCode: c.payheadCode || null,
+        name: c.name,
+        type: (c.type === 'DEDUCTION' ? 'DEDUCTION' : 'EARNING') as 'EARNING' | 'DEDUCTION',
+        amount: Number(c.amount) || 0,
+      }));
     setDetailSaving(true);
     try {
-      const updated = await payrollService.updatePayrollComponents(detailRecord.id, overrides);
+      const updated = await payrollService.updatePayrollComponents(detailRecord.id, {
+        overrides,
+        additions,
+        removals: removedComponentIds,
+      });
       setDetailRecord(updated);
       setDetailComponents(updated.components);
+      setRemovedComponentIds([]);
       setDetailDirty(false);
       toast.success('Components updated.');
       fetchPayrollRecords();
@@ -537,6 +597,7 @@ export default function HRPayrollPage() {
     if (detailDirty && !confirm('Unsaved changes will be lost. Close anyway?')) return;
     setDetailRecord(null);
     setDetailComponents([]);
+    setRemovedComponentIds([]);
     setDetailDirty(false);
   };
 
@@ -1700,7 +1761,7 @@ export default function HRPayrollPage() {
                     <div className="flex items-center gap-2">
                       {detailDirty && (
                         <>
-                          <button onClick={() => { setDetailComponents(detailRecord.components); setDetailDirty(false); }} className="text-xs text-slate-600 hover:text-slate-800">Discard</button>
+                          <button onClick={() => { setDetailComponents(detailRecord.components); setRemovedComponentIds([]); setDetailDirty(false); }} className="text-xs text-slate-600 hover:text-slate-800">Discard</button>
                           <button onClick={handleDetailSave} disabled={detailSaving} className="text-xs bg-cyan-600 text-white px-3 py-1 rounded hover:bg-cyan-700 disabled:opacity-50">
                             {detailSaving ? 'Saving…' : 'Save'}
                           </button>
@@ -1722,12 +1783,34 @@ export default function HRPayrollPage() {
                           </tr>
                         </thead>
                         <tbody className="divide-y divide-slate-100">
-                          {detailComponents.map((comp, idx) => (
-                            <tr key={comp.id || idx}>
-                              <td className="px-4 py-2.5 text-[13px] text-slate-800">{comp.name}</td>
+                          {detailComponents.map((comp, idx) => {
+                            const isMemo = comp.type === 'MEMO';
+                            const isMutable = !detailRecord.lockedAt && !['APPROVED', 'LOCKED', 'PAID'].includes(detailRecord.status);
+                            const canRemove = isMutable && !isMemo && (!comp.id || !comp.salaryComponentId);
+                            return (
+                            <tr key={comp.id || `new-${idx}`}>
+                              <td className="px-4 py-2.5 text-[13px] text-slate-800">
+                                {comp.name}
+                                {canRemove && (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleRemoveDetailComponent(idx)}
+                                    className="ml-2 text-xs text-red-500 hover:text-red-700"
+                                    title="Remove component"
+                                  >
+                                    ×
+                                  </button>
+                                )}
+                              </td>
                               <td className="px-4 py-2.5 text-[12px]">
-                                <span className={`px-2 py-0.5 rounded-full ${comp.type === 'EARNING' ? 'bg-emerald-50 text-emerald-700' : 'bg-red-50 text-red-700'}`}>
-                                  {comp.type}
+                                <span className={`px-2 py-0.5 rounded-full ${
+                                  comp.type === 'EARNING'
+                                    ? 'bg-emerald-50 text-emerald-700'
+                                    : comp.type === 'MEMO'
+                                      ? 'bg-slate-100 text-slate-600'
+                                      : 'bg-red-50 text-red-700'
+                                }`}>
+                                  {comp.type === 'MEMO' ? 'EMPLOYER' : comp.type}
                                 </span>
                               </td>
                               <td className="px-4 py-2.5 text-right">
@@ -1735,13 +1818,14 @@ export default function HRPayrollPage() {
                                   type="number"
                                   step="0.01"
                                   value={comp.amount}
-                                  disabled={!!(detailRecord.lockedAt) || detailRecord.status === 'PAID'}
+                                  disabled={!isMutable || isMemo}
                                   onChange={(e) => handleDetailAmountChange(idx, e.target.value)}
-                                  className={`w-28 px-2 py-1 text-right text-[13px] border rounded ${detailDirty && !detailRecord.lockedAt && detailRecord.status !== 'PAID' ? 'border-cyan-300 bg-white focus:ring-2 focus:ring-cyan-500' : 'border-slate-200 bg-slate-100 text-slate-500'} focus:outline-none disabled:opacity-60`}
+                                  className={`w-28 px-2 py-1 text-right text-[13px] border rounded ${isMutable && !isMemo ? 'border-cyan-300 bg-white focus:ring-2 focus:ring-cyan-500' : 'border-slate-200 bg-slate-100 text-slate-500'} focus:outline-none disabled:opacity-60`}
                                 />
                               </td>
                             </tr>
-                          ))}
+                            );
+                          })}
                         </tbody>
                         <tfoot className="bg-white">
                           <tr>
@@ -1752,6 +1836,48 @@ export default function HRPayrollPage() {
                           </tr>
                         </tfoot>
                       </table>
+                    )}
+                    {!detailRecord.lockedAt && !['APPROVED', 'LOCKED', 'PAID'].includes(detailRecord.status) && (
+                      <div className="mt-4 pt-3 border-t border-slate-200">
+                        <p className="text-[11px] font-medium text-slate-600 uppercase mb-2">
+                          Add Component (Addition / Deduction)
+                        </p>
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <select
+                            value={addHeaderCode}
+                            onChange={(e) => setAddHeaderCode(e.target.value)}
+                            className="flex-1 min-w-[160px] px-2.5 py-1.5 text-[12px] border border-slate-200 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-cyan-500"
+                          >
+                            <option value="">Select salary header…</option>
+                            {payheads
+                              .filter((h) => h.isActive && !/employer/i.test(h.name) && !/_ER$/i.test(h.code))
+                              .map((h) => (
+                                <option key={h.id} value={h.code}>
+                                  {h.name} ({h.type})
+                                </option>
+                              ))}
+                          </select>
+                          <input
+                            type="number"
+                            step="0.01"
+                            min="0"
+                            placeholder="Amount"
+                            value={addHeaderAmount}
+                            onChange={(e) => setAddHeaderAmount(e.target.value)}
+                            className="w-28 px-2.5 py-1.5 text-[12px] text-right border border-slate-200 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-cyan-500"
+                          />
+                          <button
+                            type="button"
+                            onClick={handleAddDetailComponent}
+                            className="px-3 py-1.5 bg-cyan-600 text-white text-[12px] rounded-lg hover:bg-cyan-700"
+                          >
+                            + Add
+                          </button>
+                        </div>
+                        <p className="mt-1.5 text-[11px] text-slate-500">
+                          Click Save above to include added components in this month&apos;s payout before freezing/approving.
+                        </p>
+                      </div>
                     )}
                     {detailRecord.lockedAt && (
                       <p className="mt-3 text-[11px] text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">

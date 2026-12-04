@@ -68,9 +68,11 @@ export interface PaginatedSalaryStructures {
 export interface PayrollComponentItem {
   id: string;
   name: string;
-  type: 'EARNING' | 'DEDUCTION';
+  type: 'EARNING' | 'DEDUCTION' | 'MEMO';
   amount: string;
   sortOrder: number;
+  salaryComponentId?: string | null;
+  payheadCode?: string | null;
 }
 
 export interface PayrollRecordItem {
@@ -706,12 +708,19 @@ export const payrollService = {
 
   async updatePayrollComponents(
     payrollId: string,
-    overrides: Array<{ id: string; amount: number }>
+    payload:
+      | Array<{ id: string; amount: number }>
+      | {
+          overrides?: Array<{ id: string; amount: number }>;
+          additions?: Array<{ payheadCode?: string | null; name: string; type: 'EARNING' | 'DEDUCTION'; amount: number }>;
+          removals?: string[];
+        }
   ): Promise<PayrollRecordItem> {
     const session = getSession();
+    const body = Array.isArray(payload) ? { overrides: payload } : payload;
     const { data } = await axios.put<{ data: PayrollRecordItem }>(
       `${API_BASE_URL}/payroll/records/${payrollId}/components`,
-      { overrides },
+      body,
       { headers: { Authorization: `Bearer ${session?.accessToken}` } }
     );
     return data.data;
