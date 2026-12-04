@@ -1911,6 +1911,13 @@ class PayrollService {
     const fullMonthGross = unproratedComponents
       .filter((c) => c.type === 'EARNING')
       .reduce((sum, c) => sum + Number(c.amount), 0);
+    if (fullMonthGross <= 0) {
+      throw new AppError(
+        PayrollErrorCodes.SALARY_STRUCTURE_INACTIVE,
+        'Salary structure has zero earnings. Save & Freeze it in Team -> Salary first.',
+        400
+      );
+    }
     const baseComponents = attendanceInputs ? this.prorateEarnings(unproratedComponents, attendanceInputs) : unproratedComponents;
     const statutoryRules = readSalaryRulesRow(await this.getSalaryRulesRow(prismaClient));
     const statutory = await this.applyStatutoryComponents(
@@ -2628,7 +2635,7 @@ class PayrollService {
       employeeId: existing.employeeId,
       month: existing.month,
       year: existing.year,
-      applyAttendanceProration: true,
+      applyAttendanceProration: false,
     });
   }
 

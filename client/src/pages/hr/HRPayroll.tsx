@@ -1658,7 +1658,13 @@ export default function HRPayrollPage() {
                                         onClick={async () => {
                                           setDraftActionId(record.id);
                                           try {
-                                            await payrollService.recalculateDraftPayroll(record.id);
+                                            const recalculated = await payrollService.recalculateDraftPayroll(record.id);
+                                            if (detailRecord?.id === record.id) {
+                                              setDetailRecord(recalculated);
+                                              setDetailComponents(recalculated.components);
+                                              setRemovedComponentIds([]);
+                                              setDetailDirty(false);
+                                            }
                                             toast.success('Payroll recalculated from latest salary structure.');
                                             await fetchPayrollRecords();
                                           } catch {
@@ -1770,7 +1776,7 @@ export default function HRPayrollPage() {
                       <button onClick={handleCloseDetail} className="text-xs text-slate-500 hover:text-slate-700">Close</button>
                     </div>
                   </div>
-                  <div className="p-4 overflow-y-auto" style={{ maxHeight: '60vh' }}>
+                  <div className="p-4 overflow-y-auto" style={{ maxHeight: '48vh' }}>
                     {detailComponents.length === 0 ? (
                       <p className="text-[13px] text-slate-500">No components for this record.</p>
                     ) : (
@@ -1837,8 +1843,10 @@ export default function HRPayrollPage() {
                         </tfoot>
                       </table>
                     )}
+                  </div>
+                  <div className="px-4 pb-4">
                     {!detailRecord.lockedAt && !['APPROVED', 'LOCKED', 'PAID'].includes(detailRecord.status) && (
-                      <div className="mt-4 pt-3 border-t border-slate-200">
+                      <div className="pt-3 border-t border-slate-200">
                         <p className="text-[11px] font-medium text-slate-600 uppercase mb-2">
                           Add Component (Addition / Deduction)
                         </p>
