@@ -821,6 +821,91 @@ class EmployeeService {
 
     return { id: String(employeeProfileId), status: 'ACTIVE' };
   }
+
+  /**
+   * Create and link a login account (users row + employee_profiles sync) for an
+   * existing employee who was previously created without credentials.
+   */
+  static async provisionLogin(reqUser, employeeProfileId, { email, password }) {
+    if (!this.canAccessAll(reqUser)) {
+      throw new AppError(AppErrorCodes.FORBIDDEN, 'You do not have permission to provision employee logins.', 403);
+    }
+
+    const prismaClient = getPrisma();
+    const empId = Number(employeeProfileId);
+    const rows = await prismaClient.$queryRawUnsafe(
+      'SELECT id, employeeCode, name, userId, departmentId, reportingManagerId, isActive FROM employees WHERE id = ? LIMIT 1',
+      empId
+    );
+    if (!rows || !rows.length) {
+      throw new AppError(AppErrorCodes.NOT_FOUND, 'Employee not found.', 404);
+    }
+    const emp = rows[0];
+    if (emp.userId) {
+      throw new AppError(AppErrorCodes.CONFLICT, 'This employee already has a linked login account.', 409);
+    }
+
+    const normalizedEmail = String(email || '').trim().toLowerCase();
+    if (!normalizedEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedEmail)) {
+      throw new AppError(AppErrorCodes.INVALID_INPUT, 'A valid email address is required.', 400);
+    }
+    if (!password || String(password).length < 8) {
+      throw new AppError(AppErrorCodes.INVALID_INPUT, 'Password must be at least 8 characters.', 400);
+    }
+
+    const dupUser = await prismaClient.$queryRawUnsafe(
+      'SELECT id FROM users WHERE email = ? LIMIT 1',
+      normalizedEmail
+    );
+    if (dupUser && dupUser.length) {
+      throw new AppError(AppErrorCodes.DUPLICATE_ENTRY, 'An account with this email already exists.', 409);
+    }
+
+    const passwordHash = await hashPassword(password);
+    await prismaClient.$executeRawUnsafe(
+      "INSERT INTO users (name, email, passwordHash, role, isActive, createdAt, updatedAt) VALUES (?, ?, ?, 'EMPLOYEE', 1, NOW(3), NOW(3))",
+      emp.name || normalizedEmail,
+      normalizedEmail,
+      passwordHash
+    );
+    const createdUsers = await prismaClient.$queryRawUnsafe(
+      'SELECT id FROM users WHERE email = ? LIMIT 1',
+      normalizedEmail
+    );
+    const newUserId = createdUsers && createdUsers.length ? Number(createdUsers[0].id) : null;
+    if (!newUserId) {
+      throw new AppError(AppErrorCodes.INTERNAL_ERROR, 'Login account creation failed.', 500);
+    }
+
+    await prismaClient.$executeRawUnsafe(
+      'UPDATE employees SET userId = ?, updatedAt = NOW(3) WHERE id = ?',
+      newUserId,
+      empId
+    );
+
+    void syncToEmployeeProfile(prismaClient, { ...emp, userId: newUserId });
+
+    try {
+      await prismaClient.auditLog.create({
+        data: {
+          actorId: String(reqUser.id),
+          actorRole: reqUser.role,
+          action: 'PROVISION_EMPLOYEE_LOGIN',
+          entityType: 'Employee',
+          entityId: String(empId),
+          metadata: JSON.stringify({ userId: newUserId, email: normalizedEmail }),
+        },
+      });
+    } catch { /* audit_logs table is optional */ }
+
+    logger.info('Provisioned login for existing employee', { employeeId: empId, userId: newUserId, actorId: reqUser.id });
+
+    return {
+      employeeId: String(empId),
+      userId: String(newUserId),
+      email: normalizedEmail,
+    };
+  }
 }
 
 module.exports = { EmployeeService };

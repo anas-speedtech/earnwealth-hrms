@@ -192,6 +192,24 @@ router.post('/employees/:id/activate', authorize(Role.SUPER_ADMIN, Role.HR_ADMIN
   }
 });
 
+// Provision a login account for an existing employee who has no linked user
+router.post(
+  '/employees/:id/provision-login',
+  authorize(Role.SUPER_ADMIN, Role.HR_ADMIN),
+  validateBody(z.object({
+    email: z.string().trim().email('A valid email address is required.'),
+    password: z.string().min(8, 'Password must be at least 8 characters.').max(128),
+  })),
+  async (req, res, next) => {
+    try {
+      const result = await EmployeeService.provisionLogin(req.user, req.params.id, req.body);
+      res.status(201).json(result);
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
 // ---- Payout Details endpoints (structure + change log) ----
 
 // Current payout structure for the employee.

@@ -177,6 +177,17 @@ export const organizationService = {
     return data;
   },
 
+  async provisionEmployeeLogin(
+    employeeId: string,
+    payload: { email: string; password: string }
+  ): Promise<{ employeeId: string; userId: string; email: string }> {
+    const { data } = await api.post<{ employeeId: string; userId: string; email: string }>(
+      `/employees/${employeeId}/provision-login`,
+      payload
+    );
+    return data;
+  },
+
   async getEmployee(id: string): Promise<EmployeeDetail> {
     const { data } = await api.get(`/employees/${id}`);
     return data;

@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback, useMemo } from 'react';
 import { Link } from 'react-router-dom';
-import { KeyRound, Trash2, Power } from 'lucide-react';
+import { KeyRound, Trash2, Power, UserPlus } from 'lucide-react';
 import Header from '../../components/layout/Header';
 import DashboardShell from '../../components/layout/DashboardShell';
 import Button from '../../components/ui/Button';
@@ -68,6 +68,11 @@ export default function EmployeeListPage() {
   const [deleteTarget, setDeleteTarget] = useState<TeamAccount | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [togglingId, setTogglingId] = useState<string | null>(null);
+  const [provisionTarget, setProvisionTarget] = useState<Employee | null>(null);
+  const [provisionEmail, setProvisionEmail] = useState('');
+  const [provisionPassword, setProvisionPassword] = useState('');
+  const [provisionConfirm, setProvisionConfirm] = useState('');
+  const [provisioning, setProvisioning] = useState(false);
 
   const canManage = user?.role === 'SUPER_ADMIN' || user?.role === 'HR_ADMIN';
   const filtersActive = Boolean(search || departmentFilter || designationFilter || statusFilter);
@@ -161,6 +166,47 @@ export default function EmployeeListPage() {
   };
 
   // ---- Account actions (keyed by users.id) ----
+
+  const openProvision = (emp: Employee) => {
+    setProvisionTarget(emp);
+    setProvisionEmail('');
+    setProvisionPassword('');
+    setProvisionConfirm('');
+  };
+
+  const handleProvision = async () => {
+    if (!provisionTarget || provisioning) return;
+    const emailTrimmed = provisionEmail.trim();
+    if (!emailTrimmed || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emailTrimmed)) {
+      toast.error('Enter a valid email address.');
+      return;
+    }
+    if (provisionPassword.length < 8) {
+      toast.error('Password must be at least 8 characters.');
+      return;
+    }
+    if (provisionPassword !== provisionConfirm) {
+      toast.error('Passwords do not match.');
+      return;
+    }
+    setProvisioning(true);
+    try {
+      await organizationService.provisionEmployeeLogin(provisionTarget.id, {
+        email: emailTrimmed,
+        password: provisionPassword,
+      });
+      toast.success(`Login account created for ${provisionTarget.firstName} ${provisionTarget.lastName}.`);
+      setProvisionTarget(null);
+      await Promise.all([fetchEmployees(), fetchAccounts()]);
+    } catch (err: unknown) {
+      const message =
+        (err as { response?: { data?: { error?: { message?: string } } } })?.response?.data?.error
+          ?.message || 'Could not create login account.';
+      toast.error(message);
+    } finally {
+      setProvisioning(false);
+    }
+  };
 
   const openReset = (account: TeamAccount) => {
     setResetTarget(account);
@@ -381,7 +427,7 @@ export default function EmployeeListPage() {
                             <Link to={`/admin/employees/${emp.id}`} className="text-[13px] font-medium text-cyan-600 hover:text-cyan-700">
                               View
                             </Link>
-                            {account && (
+                            {account ? (
                               <>
                                 <IconAction title={`Reset ${account.name}'s password`} disabled={togglingId === account.id} onClick={() => openReset(account)}>
                                   <KeyRound size={14} />
@@ -397,7 +443,17 @@ export default function EmployeeListPage() {
                                   <Trash2 size={14} />
                                 </IconAction>
                               </>
-                            )}
+                            ) : canManage ? (
+                              <button
+                                type="button"
+                                onClick={() => openProvision(emp)}
+                                className="inline-flex items-center gap-1 rounded-md border border-cyan-200 bg-cyan-50 px-2 py-1 text-[11px] font-medium text-cyan-700 hover:bg-cyan-100"
+                                title="Create email & password login for this employee"
+                              >
+                                <UserPlus size={12} />
+                                Create Login
+                              </button>
+                            ) : null}
                           </div>
                         </td>
                       </tr>
@@ -495,6 +551,66 @@ export default function EmployeeListPage() {
                   value={confirmPassword}
                   onChange={(e) => setConfirmPassword(e.target.value)}
                   placeholder="Re-enter the new password"
+                  className={inputCls}
+                />
+              </div>
+            </div>
+          )}
+        </Modal>
+
+        {/* Create login account modal for employees with "No account" */}
+        <Modal
+          isOpen={provisionTarget !== null}
+          onClose={() => setProvisionTarget(null)}
+          title={provisionTarget ? `Create login — ${provisionTarget.firstName} ${provisionTarget.lastName}` : 'Create login'}
+          footer={
+            <>
+              <Button variant="secondary" onClick={() => setProvisionTarget(null)} disabled={provisioning}>
+                Cancel
+              </Button>
+              <Button onClick={() => void handleProvision()} disabled={provisioning}>
+                {provisioning ? 'Creating…' : 'Create login'}
+              </Button>
+            </>
+          }
+        >
+          {provisionTarget && (
+            <div className="space-y-4">
+              <p className="text-[13px] text-slate-500">
+                Add a login email and password for{' '}
+                <strong className="text-slate-700">
+                  {provisionTarget.firstName} {provisionTarget.lastName}
+                </strong>{' '}
+                ({provisionTarget.employeeCode}) so they can sign in and access self-service.
+              </p>
+              <div>
+                <label className="mb-1.5 block text-[12px] font-medium text-slate-600">Email</label>
+                <input
+                  type="email"
+                  value={provisionEmail}
+                  onChange={(e) => setProvisionEmail(e.target.value)}
+                  placeholder="name@company.com"
+                  className={inputCls}
+                  autoFocus
+                />
+              </div>
+              <div>
+                <label className="mb-1.5 block text-[12px] font-medium text-slate-600">Password</label>
+                <input
+                  type="password"
+                  value={provisionPassword}
+                  onChange={(e) => setProvisionPassword(e.target.value)}
+                  placeholder="At least 8 characters"
+                  className={inputCls}
+                />
+              </div>
+              <div>
+                <label className="mb-1.5 block text-[12px] font-medium text-slate-600">Confirm password</label>
+                <input
+                  type="password"
+                  value={provisionConfirm}
+                  onChange={(e) => setProvisionConfirm(e.target.value)}
+                  placeholder="Re-enter the password"
                   className={inputCls}
                 />
               </div>
