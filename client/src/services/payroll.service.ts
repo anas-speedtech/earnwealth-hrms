@@ -671,14 +671,23 @@ export const payrollService = {
     month: number;
     year: number;
     applyAttendanceProration?: boolean;
-  }): Promise<PayrollRecordItem[]> {
+  }): Promise<{
+    records: PayrollRecordItem[];
+    meta: { createdCount: number; skippedCount: number; skipped: Array<{ employeeId: string; code?: string; reason: string }> };
+  }> {
     const session = getSession();
-    const { data } = await axios.post<{ data: PayrollRecordItem[] }>(
+    const { data } = await axios.post<{
+      data: PayrollRecordItem[];
+      meta?: { createdCount: number; skippedCount: number; skipped: Array<{ employeeId: string; code?: string; reason: string }> };
+    }>(
       `${API_BASE_URL}/payroll/records/bulk`,
       payload,
       { headers: { Authorization: `Bearer ${session?.accessToken}` } }
     );
-    return data.data;
+    return {
+      records: data.data,
+      meta: data.meta || { createdCount: data.data.length, skippedCount: 0, skipped: [] },
+    };
   },
 
   async recalculateDraftPayroll(payrollId: string): Promise<PayrollRecordItem> {

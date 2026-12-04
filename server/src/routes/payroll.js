@@ -569,17 +569,20 @@ router.post(
   validateBody(bulkPayrollSchema),
   async (req, res, next) => {
     try {
-      const results = [];
-      for (const employeeId of req.body.employeeIds) {
-        const payroll = await PayrollService.createPayroll(req.user, {
-          employeeId,
-          month: req.body.month,
-          year: req.body.year,
-          applyAttendanceProration: req.body.applyAttendanceProration,
-        });
-        results.push(payroll);
-      }
-      res.status(201).json({ data: results });
+      const result = await PayrollService.bulkCreatePayrolls(req.user, {
+        employeeIds: req.body.employeeIds,
+        month: req.body.month,
+        year: req.body.year,
+        applyAttendanceProration: req.body.applyAttendanceProration,
+      });
+      res.status(201).json({
+        data: result.created,
+        meta: {
+          createdCount: result.created.length,
+          skippedCount: result.skipped.length,
+          skipped: result.skipped,
+        },
+      });
     } catch (err) {
       next(err);
     }

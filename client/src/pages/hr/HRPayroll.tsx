@@ -401,18 +401,29 @@ export default function HRPayrollPage() {
   // Bulk create payroll
   const handleBulkCreate = async () => {
     try {
-      const result = await organizationService.getEmployees({ page: 1, status: 'ACTIVE' });
-      const activeEmployees = result.data.filter((e) => e.id !== selectedEmployee?.id);
+      const firstPage = await organizationService.getEmployees({ page: 1, status: 'ACTIVE' });
+      const activeEmployees = [...firstPage.data];
+      const totalPages = firstPage.pagination?.pages || 1;
+      for (let p = 2; p <= totalPages; p += 1) {
+        const next = await organizationService.getEmployees({ page: p, status: 'ACTIVE' });
+        activeEmployees.push(...next.data);
+      }
       if (activeEmployees.length === 0) {
         toast.error('No active employees found.');
         return;
       }
-      await payrollService.bulkCreatePayroll({
+      const { meta } = await payrollService.bulkCreatePayroll({
         employeeIds: activeEmployees.map((e) => e.id),
         month: payrollMonth,
         year: payrollYear,
       });
-      toast.success(`Payroll created for ${activeEmployees.length} employees.`);
+      if (meta.createdCount > 0 && meta.skippedCount > 0) {
+        toast.success(`Created ${meta.createdCount} payroll record(s). Skipped ${meta.skippedCount} (already exists or no salary structure).`);
+      } else if (meta.createdCount > 0) {
+        toast.success(`Payroll created for ${meta.createdCount} employee(s).`);
+      } else if (meta.skippedCount > 0) {
+        toast(`No new payroll records created (${meta.skippedCount} skipped: already exist or missing salary structure).`);
+      }
       fetchPayrollRecords();
     } catch (err: unknown) {
       const message = (err as { response?: { data?: { error?: { message?: string } } } }).response?.data?.error?.message || 'Failed to create payroll.';

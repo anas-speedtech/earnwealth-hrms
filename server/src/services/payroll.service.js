@@ -2056,6 +2056,52 @@ class PayrollService {
     return this.formatPayrollRecord(payroll);
   }
 
+  static async bulkCreatePayrolls(reqUser, { employeeIds = [], month, year, applyAttendanceProration = false }) {
+    if (!this.canManagePayroll(reqUser)) {
+      throw new AppError(AppErrorCodes.FORBIDDEN, 'You do not have permission to create payroll.', 403);
+    }
+    if (!this.isValidMonthYear(month, year)) {
+      throw new AppError(PayrollErrorCodes.INVALID_PERIOD, 'Invalid month or year.', 400);
+    }
+
+    const prismaClient = getPrisma();
+    const period = await prismaClient.payrollPeriod.findFirst({
+      where: { month, year, payrollGroup: null },
+    });
+    if (period && ['LOCKED', 'PAID'].includes(period.status)) {
+      throw new AppError(PayrollErrorCodes.PAYROLL_LOCKED, 'This payroll period is locked and cannot be recalculated.', 409);
+    }
+
+    const skippableCodes = new Set([
+      PayrollErrorCodes.SALARY_STRUCTURE_NOT_FOUND,
+      PayrollErrorCodes.SALARY_STRUCTURE_INACTIVE,
+      PayrollErrorCodes.PAYROLL_ALREADY_EXISTS,
+      PayrollErrorCodes.PAYROLL_LOCKED,
+    ]);
+
+    const created = [];
+    const skipped = [];
+    for (const employeeId of employeeIds) {
+      try {
+        const payroll = await this.createPayroll(reqUser, {
+          employeeId,
+          month,
+          year,
+          applyAttendanceProration,
+        });
+        created.push(payroll);
+      } catch (err) {
+        if (err instanceof AppError && skippableCodes.has(err.code)) {
+          skipped.push({ employeeId: String(employeeId), code: err.code, reason: err.message });
+          continue;
+        }
+        throw err;
+      }
+    }
+
+    return { created, skipped };
+  }
+
   static async updatePayrollComponents(reqUser, payrollId, componentOverrides) {
     if (!this.canManagePayroll(reqUser)) {
       throw new AppError(AppErrorCodes.FORBIDDEN, 'You do not have permission to modify payroll.', 403);
