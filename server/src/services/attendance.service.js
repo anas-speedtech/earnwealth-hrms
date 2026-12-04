@@ -120,20 +120,17 @@ class AttendanceService {
     const istMonthStart = new Date(Date.UTC(yearNum, monthNum - 1, 1, 0, 0, 0));
     const istMonthEnd = new Date(Date.UTC(yearNum, monthNum, 1, 0, 0, 0) - 1);
     const leaves = await prisma.$queryRawUnsafe(
-      `SELECT employeeId, startDate, endDate, status FROM leaves
+      `SELECT employeeId, type, startDate, endDate, status FROM leaves
        WHERE status = 'APPROVED' AND endDate >= ? AND startDate <= ?${leafFilter}
        ORDER BY startDate ASC`,
       ...(employeeId != null ? [istMonthStart, istMonthEnd, employeeId] : [istMonthStart, istMonthEnd])
     );
 
     const nextMonthStart = new Date(Date.UTC(yearNum, monthNum, 1));
-    // WFH records refer to employee_profiles; map them to legacy attendance
-    // employees through their user id.
+    // WFH requests are keyed directly by employees.id.
     const wfhRows = await prisma.$queryRawUnsafe(
-      `SELECT e.id AS employeeId, w.requestDate FROM wfh_requests w
-       JOIN employee_profiles ep ON ep.id = w.employeeId
-       JOIN employees e ON e.userId = ep.userId
-       WHERE w.status = 'APPROVED' AND w.requestDate >= ? AND w.requestDate < ?${employeeId != null ? ' AND e.id = ?' : ''}`,
+      `SELECT employeeId, requestDate FROM wfh_requests
+       WHERE status = 'APPROVED' AND requestDate >= ? AND requestDate < ?${employeeId != null ? ' AND employeeId = ?' : ''}`,
       ...(employeeId != null ? [monthStart, nextMonthStart, employeeId] : [monthStart, nextMonthStart])
     ).catch(() => []);
     // The existing Comp-Off module records redemptions in its ledger. Until a
@@ -159,7 +156,7 @@ class AttendanceService {
       })
     );
 
-    // employeeId -> Set of day numbers on approved leave.
+    // employeeId -> Map(dayNumber -> leaveType) on approved leave.
     const leaveDays = new Map();
     for (const row of leaves) {
       const empKey = String(row.employeeId);
@@ -168,10 +165,11 @@ class AttendanceService {
       const start = new Date(row.startDate);
       const end = new Date(row.endDate);
       if (start.getUTCFullYear() !== yearNum || (start.getUTCMonth() + 1) !== monthNum) continue;
-      if (!leaveDays.has(empKey)) leaveDays.set(empKey, new Set());
-      const set = leaveDays.get(empKey);
+      if (!leaveDays.has(empKey)) leaveDays.set(empKey, new Map());
+      const map = leaveDays.get(empKey);
+      const leaveType = String(row.type || 'LEAVE').toUpperCase();
       for (let d = start.getUTCDate(); d <= Math.min(end.getUTCDate(), daysInMonth); d++) {
-        set.add(d);
+        map.set(d, leaveType);
       }
     }
 
@@ -258,7 +256,8 @@ class AttendanceService {
         const lastOut = cell?.lastOut || null;
         const hasIn = !!firstIn;
         const hasOut = !!lastOut;
-        const onLeave = empLeaveDays?.has(d);
+        const leaveType = empLeaveDays?.get(d) || null;
+        const onLeave = Boolean(leaveType);
         const onWfh = empWfhDays?.has(d);
         const onCompOff = empCompOffDays?.has(d);
         const isOffDay = offDaysFor(emp).has(d);
@@ -308,6 +307,7 @@ class AttendanceService {
           out: lastOut,
           status,
           onLeave,
+          leaveType,
           onWfh,
           onCompOff,
           hrLocked: Boolean(hrLock),
@@ -509,10 +509,10 @@ class AttendanceService {
       const isHoliday = (holidayRows || []).length > 0;
       const hasWfh = (wfh || []).length > 0;
 
-      if (!hasWfh && !isWeeklyOff && !isHoliday) {
+      if (!hasWfh) {
         throw new AppError(
           AppErrorCodes.INVALID_INPUT,
-          'Self-punch is only allowed on an approved WFH day, a weekly off, or a holiday.',
+          'Self-punch is only allowed on a day with an approved WFH request.',
           400
         );
       }
@@ -719,11 +719,10 @@ class AttendanceService {
           locked: hasDevice,
           wfh,
           wfhAllocated: false,
-          // Self-punch on an approved WFH day, a weekly off, or a holiday —
-          // never on a day that already carries device attendance. For a
-          // Saturday-working employee the day is a working day, not an off
-          // day, so it is not offered for self-punch.
-          canSelfPunch: (wfh || isOffDay) && !hasDevice,
+          // Self-punch ONLY when an approved WFH request covers the day and
+          // there is no device punch. Weekly offs & holidays stay closed
+          // unless WFH is approved for that day.
+          canSelfPunch: wfh && !hasDevice,
         });
       }
     }

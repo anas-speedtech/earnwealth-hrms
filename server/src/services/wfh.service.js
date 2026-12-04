@@ -96,16 +96,9 @@ class WFHService {
       );
     }
 
-    // Weekly offs (Sunday always; Saturday unless worksSaturday=true) are blocked.
+    // Day key for the requested date (IST). Weekly offs and holidays are
+    // allowed for WFH requests (and earn Comp-Off once approved).
     const dayKey = istDayKey(requestDate);
-    const dow = new Date(`${dayKey}T00:00:00Z`).getUTCDay(); // 0=Sun, 6=Sat
-    if (dow === 0 || (dow === 6 && !profile.worksSaturday)) {
-      throw new AppError(
-        AppErrorCodes.INVALID_INPUT,
-        'WFH cannot be applied on weekly off days (Saturday/Sunday). Contact HR for manual exceptions.',
-        400
-      );
-    }
 
     // ...and at most 3 months in advance.
     const maxAllowed = new Date(todayStart);
@@ -147,16 +140,18 @@ class WFHService {
       requestDate
     );
 
-    await prismaClient.auditLog.create({
-      data: {
-        actorId: String(reqUser.id),
-        actorRole: reqUser.role,
-        action: 'CREATE_WFH_REQUEST',
-        entityType: 'WFHRequest',
-        entityId: inserted.length ? String(inserted[0].id) : String(profile.id),
-        metadata: JSON.stringify({ employeeId: profile.id, requestDate: dayKey, isHalfDay }),
-      },
-    });
+    try {
+      await prismaClient.auditLog.create({
+        data: {
+          actorId: String(reqUser.id),
+          actorRole: reqUser.role,
+          action: 'CREATE_WFH_REQUEST',
+          entityType: 'WFHRequest',
+          entityId: inserted.length ? String(inserted[0].id) : String(profile.id),
+          metadata: JSON.stringify({ employeeId: profile.id, requestDate: dayKey, isHalfDay }),
+        },
+      });
+    } catch { /* audit_logs table is optional on legacy DB */ }
 
     logger.info('WFH request created', { employeeId: profile.id, date: dayKey, isHalfDay, by: reqUser.id });
 
@@ -440,55 +435,74 @@ class WFHService {
       Number(request.id)
     );
 
-    // Auto-credit Comp-Off (1.0 day for Full Day WFH, 0.5 day for Half Day WFH)
-    // valid for 3 months (FIFO lapse after expiry). Idempotent per (employeeId, sourceDate).
+    // Auto-credit Comp-Off ONLY when the approved WFH falls on a Holiday or
+    // Weekly Off day (valid 3 months, FIFO lapse). Idempotent per (employeeId, sourceDate).
     let compOffCredited = 0;
     try {
-      const existingCredit = await prismaClient.$queryRawUnsafe(
-        'SELECT id FROM comp_off_credits WHERE employeeId = ? AND sourceDate = ? LIMIT 1',
-        Number(request.employeeId),
+      const empRows = await prismaClient.$queryRawUnsafe(
+        'SELECT worksSaturday FROM employees WHERE id = ? LIMIT 1',
+        Number(request.employeeId)
+      );
+      const worksSaturday = Boolean(empRows?.[0]?.worksSaturday);
+      const dow = new Date(`${dayKey}T00:00:00Z`).getUTCDay(); // 0=Sun, 6=Sat
+      const isWeeklyOff = dow === 0 || (dow === 6 && !worksSaturday);
+      const holidayRows = await prismaClient.$queryRawUnsafe(
+        'SELECT id FROM holidays WHERE date = ? LIMIT 1',
         dayKey
       );
-      if (!existingCredit || !existingCredit.length) {
-        const exp = new Date(`${dayKey}T00:00:00Z`);
-        exp.setUTCMonth(exp.getUTCMonth() + 3);
-        const expiresAt = exp.toISOString().slice(0, 10);
-        const creditId = crypto.randomUUID();
-        await prismaClient.$executeRawUnsafe(
-          `INSERT INTO comp_off_credits
-             (id, employeeId, sourceDate, earnedDays, usedDays, status, expiresAt, reason, createdAt, updatedAt)
-           VALUES (?, ?, ?, ?, 0, 'AVAILABLE', ?, ?, NOW(), NOW())`,
-          creditId,
+      const isHoliday = Boolean(holidayRows && holidayRows.length);
+
+      if (isWeeklyOff || isHoliday) {
+        const existingCredit = await prismaClient.$queryRawUnsafe(
+          'SELECT id FROM comp_off_credits WHERE employeeId = ? AND sourceDate = ? LIMIT 1',
           Number(request.employeeId),
-          dayKey,
-          earnedDays,
-          expiresAt,
-          `Approved WFH (${isHalfDay ? 'Half Day' : 'Full Day'}) on ${dayKey}`
+          dayKey
         );
-        compOffCredited = earnedDays;
-        logger.info('Comp-off auto-credited from approved WFH', { employeeId: request.employeeId, dayKey, earnedDays, expiresAt });
+        if (!existingCredit || !existingCredit.length) {
+          const exp = new Date(`${dayKey}T00:00:00Z`);
+          exp.setUTCMonth(exp.getUTCMonth() + 3);
+          const expiresAt = exp.toISOString().slice(0, 10);
+          const creditId = crypto.randomUUID();
+          await prismaClient.$executeRawUnsafe(
+            `INSERT INTO comp_off_credits
+               (id, employeeId, sourceDate, earnedDays, usedDays, status, expiresAt, reason, createdAt, updatedAt)
+             VALUES (?, ?, ?, ?, 0, 'AVAILABLE', ?, ?, NOW(), NOW())`,
+            creditId,
+            Number(request.employeeId),
+            dayKey,
+            earnedDays,
+            expiresAt,
+            `Approved WFH on ${isHoliday ? 'Holiday' : 'Weekly Off'} (${isHalfDay ? 'Half Day' : 'Full Day'}) on ${dayKey}`
+          );
+          compOffCredited = earnedDays;
+          logger.info('Comp-off auto-credited from approved WFH on off-day/holiday', { employeeId: request.employeeId, dayKey, earnedDays, expiresAt });
+        }
       }
     } catch (creditErr) {
       logger.warn('Auto comp-off credit on WFH approval skipped', { requestId: request.id, error: creditErr.message });
     }
 
-    await prismaClient.auditLog.create({
-      data: {
-        actorId: String(reqUser.id),
-        actorRole: reqUser.role,
-        action: 'APPROVE_WFH_REQUEST',
-        entityType: 'WFHRequest',
-        entityId: String(request.id),
-        metadata: JSON.stringify({ employeeId: Number(request.employeeId), isHalfDay, compOffCredited, reviewComment: comment || null }),
-      },
-    });
+    try {
+      await prismaClient.auditLog.create({
+        data: {
+          actorId: String(reqUser.id),
+          actorRole: reqUser.role,
+          action: 'APPROVE_WFH_REQUEST',
+          entityType: 'WFHRequest',
+          entityId: String(request.id),
+          metadata: JSON.stringify({ employeeId: Number(request.employeeId), isHalfDay, compOffCredited, reviewComment: comment || null }),
+        },
+      });
+    } catch { /* audit_logs table is optional on legacy DB */ }
 
     void NotificationService.notifyEmployee({
       employeeId: Number(request.employeeId),
       title: 'WFH Request Approved',
-      message: `Your ${isHalfDay ? 'Half Day' : 'Full Day'} WFH on ${dayKey} was approved. ${earnedDays} day Comp-Off credited (valid for 3 months).`,
+      message: compOffCredited > 0
+        ? `Your ${isHalfDay ? 'Half Day' : 'Full Day'} WFH on ${dayKey} was approved. ${compOffCredited} day Comp-Off credited (valid for 3 months) and the day is open for punching.`
+        : `Your ${isHalfDay ? 'Half Day' : 'Full Day'} WFH on ${dayKey} was approved. You can now punch in/out for ${dayKey} in Attendance.`,
       type: 'WFH',
-      link: '/employee/comp-offs',
+      link: compOffCredited > 0 ? '/employee/comp-offs' : '/employee/attendance',
     });
 
     logger.info('WFH request approved', { requestId: request.id, reviewerId: reqUser.id, compOffCredited });
@@ -510,15 +524,17 @@ class WFHService {
       Number(request.id)
     );
 
-    await prismaClient.auditLog.create({
-      data: {
-        actorId: String(reqUser.id),
-        actorRole: reqUser.role,
-        action: 'REJECT_WFH_REQUEST',
-        entityType: 'WFHRequest',
-        entityId: String(request.id),
-      },
-    });
+    try {
+      await prismaClient.auditLog.create({
+        data: {
+          actorId: String(reqUser.id),
+          actorRole: reqUser.role,
+          action: 'REJECT_WFH_REQUEST',
+          entityType: 'WFHRequest',
+          entityId: String(request.id),
+        },
+      });
+    } catch { /* audit_logs table is optional on legacy DB */ }
 
     logger.info('WFH request rejected', { requestId: request.id, reviewerId: reqUser.id });
     void NotificationService.notifyEmployee({

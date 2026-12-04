@@ -72,10 +72,6 @@ export default function EmployeeWFHPage() {
       toast.error('WFH can only be applied for today or future dates (past days are not allowed).');
       return;
     }
-    if (dayInfo?.isWeekend) {
-      toast.error('WFH cannot be applied on weekly off days (Saturday/Sunday). Contact HR for manual exceptions.');
-      return;
-    }
     if (formData.requestDate > maxSelectable) {
       toast.error('WFH can be requested up to 3 months in advance only.');
       return;
@@ -163,7 +159,7 @@ export default function EmployeeWFHPage() {
                   required
                 />
                 <p className="mt-1 text-[11px] text-slate-400">
-                  Open for today and future dates (up to 3 months ahead). Weekly off days (Saturday/Sunday) are excluded.
+                  Open for today and future dates (up to 3 months ahead). Past days are not allowed.
                 </p>
               </div>
 
@@ -193,23 +189,24 @@ export default function EmployeeWFHPage() {
                 </div>
               </div>
 
-              {dayInfo?.isWeekend && (
-                <div className="mb-4 rounded-lg border border-red-200 bg-red-50 px-3.5 py-2.5 text-[12px] text-red-700">
-                  Saturday and Sunday are weekly off days and cannot be applied here. Contact HR for rare manual exceptions.
-                </div>
-              )}
-
-              {dayInfo && !dayInfo.isWeekend && (
-                <div className="mb-4 rounded-lg border border-cyan-200 bg-cyan-50/60 px-3.5 py-2.5 text-[12px] text-cyan-900">
-                  {dayInfo.holiday && (
-                    <p className="font-medium">This date is a company holiday ({dayInfo.holiday.name}).</p>
-                  )}
-                  <p className={dayInfo.holiday ? 'mt-0.5' : ''}>
-                    Once approved, you will earn <strong>{formData.isHalfDay ? '0.5 day' : '1.0 day'} Comp-Off</strong> (valid 3 months, FIFO lapse).
+              {dayInfo && (dayInfo.isWeekend || dayInfo.holiday) ? (
+                <div className="mb-4 rounded-lg border border-violet-200 bg-violet-50/70 px-3.5 py-2.5 text-[12px] text-violet-900">
+                  <p className="font-medium">
+                    {dayInfo.holiday
+                      ? `This date is a company holiday (${dayInfo.holiday.name}).`
+                      : 'This date is a Weekly Off (Saturday/Sunday).'}
+                  </p>
+                  <p className="mt-0.5">
+                    Once approved, this day will open for punching in Attendance and you will be eligible for{' '}
+                    <strong>{formData.isHalfDay ? '0.5 day' : '1.0 day'} Comp-Off</strong> (valid 3 months, FIFO lapse).
                     {compOffAvailable !== null && ` Current balance: ${compOffAvailable} day(s).`}
                   </p>
                 </div>
-              )}
+              ) : dayInfo ? (
+                <div className="mb-4 rounded-lg border border-cyan-200 bg-cyan-50/60 px-3.5 py-2.5 text-[12px] text-cyan-900">
+                  Once approved, this day will open for punching in your Attendance calendar.
+                </div>
+              ) : null}
               <div className="mb-4">
                 <label className="block text-[12px] font-medium text-slate-600 mb-1.5">Reason</label>
                 <textarea

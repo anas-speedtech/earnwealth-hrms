@@ -99,6 +99,7 @@ export interface MatrixDay {
   // months).
   compOffEligible: boolean;
   hasPunch: boolean;
+  leaveType?: string | null;
 }
 
 export interface MatrixRow {

@@ -189,6 +189,18 @@ export default function EmployeeAttendancePage() {
               <span className="inline-block h-2.5 w-2.5 rounded-sm bg-orange-100 ring-1 ring-inset ring-orange-300" /> Half day
             </span>
             <span className="flex items-center gap-1.5">
+              <span className="inline-block h-2.5 w-2.5 rounded-sm bg-rose-100 ring-1 ring-inset ring-rose-300" /> Sick Leave (SL)
+            </span>
+            <span className="flex items-center gap-1.5">
+              <span className="inline-block h-2.5 w-2.5 rounded-sm bg-sky-100 ring-1 ring-inset ring-sky-300" /> Casual Leave (CL)
+            </span>
+            <span className="flex items-center gap-1.5">
+              <span className="inline-block h-2.5 w-2.5 rounded-sm bg-indigo-100 ring-1 ring-inset ring-indigo-300" /> Privilege / Paid (PL)
+            </span>
+            <span className="flex items-center gap-1.5">
+              <span className="inline-block h-2.5 w-2.5 rounded-sm bg-violet-100 ring-1 ring-inset ring-violet-300" /> Comp-Off / CO Eligible
+            </span>
+            <span className="flex items-center gap-1.5">
               <span className="inline-block h-2.5 w-2.5 rounded-sm bg-red-100 ring-1 ring-inset ring-red-300" /> Holiday
             </span>
             <span className="flex items-center gap-1.5">
@@ -294,8 +306,8 @@ export default function EmployeeAttendancePage() {
             ) : (
               <>Click a day to view or apply punches. Days with device attendance are locked — they come from your
               biometric import and cannot be edited here. You can apply a punch-in / punch-out only on days with an
-              approved WFH request that have no device data. Punching on a weekly off (Sat/Sun) or a holiday earns a
-              comp-off credit.</>
+              approved WFH request that have no device data. Approved WFH or machine attendance on a weekly off
+              (Sat/Sun) or a holiday is eligible for Comp-Off.</>
             )}
           </p>
         )}
@@ -377,9 +389,9 @@ export default function EmployeeAttendancePage() {
                   {selectedDay.locked ? (
                     <>This day has device attendance and is <span className="font-medium text-slate-700">locked</span>. Corrections go through HR.</>
                   ) : selectedDay.hasPunch ? (
-                    <>Your punch times for this day are shown above. Manual entries can be re-applied on WFH days, weekly offs, and holidays.</>
+                    <>Your punch times for this day are shown above. Manual entries can be re-applied on approved WFH days.</>
                   ) : (
-                    <>You can apply a punch here only on an approved WFH day, a weekly off, or a holiday. Apply for WFH first, then come back and punch in/out.</>
+                    <>You can apply a punch here only on a day with an approved WFH request. Apply for WFH first, and once approved, come back to punch in/out.</>
                   )}
                 </p>
               )}
@@ -388,11 +400,12 @@ export default function EmployeeAttendancePage() {
                 <p className="text-[12px] text-slate-500">
                   Day status:{' '}
                   <span className="font-medium text-slate-700">
-                    {selectedDay.status === 'P' ? 'Present'
+                    {selectedDay.compOffEligible ? 'Comp-Off Eligible (Off-day attendance)'
+                      : selectedDay.status === 'P' ? 'Present'
                       : selectedDay.status === 'FHDL' ? 'First Half Day Leave'
                       : selectedDay.status === 'SHDL' ? 'Second Half Day Leave'
                       : selectedDay.status === 'LWP' ? 'Loss of Pay'
-                      : selectedDay.status === 'L' ? 'Leave'
+                      : selectedDay.status === 'L' ? `Leave${selectedDay.leaveType ? ` (${selectedDay.leaveType})` : ''}`
                       : selectedDay.status === 'WFH' ? 'Work From Home'
                       : selectedDay.status === 'CO' ? 'Comp-Off'
                       : 'No data'}
@@ -407,6 +420,26 @@ export default function EmployeeAttendancePage() {
   );
 }
 
+function getLeaveTheme(leaveType?: string | null): { cell: string; text: string; short: string } {
+  const t = String(leaveType || '').toUpperCase();
+  if (t.includes('SICK') || t === 'SL') {
+    return { cell: 'border-rose-200 bg-rose-50', text: 'text-rose-700', short: 'SL' };
+  }
+  if (t.includes('CASUAL') || t === 'CL') {
+    return { cell: 'border-sky-200 bg-sky-50', text: 'text-sky-700', short: 'CL' };
+  }
+  if (t.includes('PRIVILEGE') || t.includes('EARNED') || t.includes('PAID') || t === 'PL' || t === 'EL') {
+    return { cell: 'border-indigo-200 bg-indigo-50', text: 'text-indigo-700', short: t === 'EL' ? 'EL' : 'PL' };
+  }
+  if (t.includes('COMP') || t === 'CO') {
+    return { cell: 'border-violet-200 bg-violet-50', text: 'text-violet-700', short: 'CO' };
+  }
+  if (t.includes('UNPAID') || t.includes('LOP') || t === 'LWP') {
+    return { cell: 'border-red-300 bg-red-100', text: 'text-red-800', short: 'LWP' };
+  }
+  return { cell: 'border-rose-200 bg-rose-50', text: 'text-rose-700', short: 'Leave' };
+}
+
 // Mirrors the HR matrix cell rendering, plus the two employee-specific states
 // (locked / you-can-apply). Cells are clickable so an employee opens the day
 // editor.
@@ -414,14 +447,47 @@ function renderDayCell(cell: MyMatrixDay, onOpen: () => void) {
   const base =
     'group relative flex h-11 w-full flex-col items-center justify-center rounded-md border text-center transition';
 
-  // Today's day for a WFH-allocated employee — the one editable cell.
+  // Approved leave day (colored by leave type: SL, CL, PL/EL, CO, LWP).
+  if (cell.onLeave || cell.status === 'L') {
+    const theme = getLeaveTheme(cell.leaveType);
+    return (
+      <button
+        type="button"
+        onClick={onOpen}
+        title={`Approved Leave (${cell.leaveType || theme.short})`}
+        className={`${base} ${theme.cell} hover:ring-2 hover:ring-cyan-400/30`}
+      >
+        <span className={`text-[10px] font-semibold ${theme.text}`}>{theme.short}</span>
+      </button>
+    );
+  }
+
+  // Comp-Off (used or CO-eligible machine/WFH attendance on a Weekly Off / Holiday).
+  if (cell.status === 'CO' || cell.compOffEligible) {
+    return (
+      <button
+        type="button"
+        onClick={onOpen}
+        title={cell.compOffEligible ? 'Comp-Off Eligible (attendance on weekly off / holiday). Click to view.' : 'Comp-Off'}
+        className={`${base} border-violet-200 bg-violet-50 hover:ring-2 hover:ring-violet-400/30`}
+      >
+        <span className="flex items-center gap-0.5 text-[9px] font-semibold text-violet-700">
+          {cell.locked && <Lock size={8} className="text-violet-500" />}
+          {cell.compOffEligible ? 'CO Elig.' : 'CO'}
+        </span>
+        {cell.in && <span className="text-[9px] text-violet-600">{cell.in}</span>}
+      </button>
+    );
+  }
+
+  // Today's day for a WFH-allocated employee or an approved WFH day without device punch.
   if (cell.canSelfPunch) {
     const hasTimes = !!cell.in;
     return (
       <button
         type="button"
         onClick={onOpen}
-        title={hasTimes ? 'Your applied punch. Click to edit.' : 'Apply punch-in / punch-out.'}
+        title={hasTimes ? 'Your applied punch. Click to edit.' : 'Approved WFH — click to apply punch-in / punch-out.'}
         className={`${base} ${hasTimes
           ? cell.status === 'P'
             ? 'border-cyan-200 bg-cyan-50 hover:ring-2 hover:ring-cyan-400/40'
@@ -452,9 +518,7 @@ function renderDayCell(cell: MyMatrixDay, onOpen: () => void) {
         ? 'border-emerald-200 bg-emerald-50'
         : !allocatedReadOnly && (cell.status === 'FHDL' || cell.status === 'SHDL')
           ? 'border-orange-200 bg-orange-50'
-          : allocatedReadOnly
-            ? 'border-slate-200 bg-slate-50'
-            : 'border-slate-200 bg-slate-50';
+          : 'border-slate-200 bg-slate-50';
     return (
       <button
         type="button"
@@ -576,6 +640,12 @@ function MobileDayGrid({ matrix, year, month, onOpen }: {
 }
 
 function mobileCellTone(cell: MyMatrixDay): string {
+  if (cell.onLeave || cell.status === 'L') {
+    return getLeaveTheme(cell.leaveType).cell;
+  }
+  if (cell.status === 'CO' || cell.compOffEligible) {
+    return 'border-violet-200 bg-violet-50';
+  }
   if (cell.canSelfPunch) {
     return cell.in ? 'border-cyan-200 bg-cyan-50' : 'border-dashed border-cyan-400 bg-cyan-50/40';
   }
