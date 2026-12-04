@@ -18,10 +18,10 @@ const listSchema = z.object({
 });
 
 const createSchema = z.object({
-  email: z.string().email().optional(),
-  // Optional login credentials: when a password (and email) are supplied the
-  // employee record gets a linked user account so the person can log in.
-  password: z.string().min(8).max(128).optional(),
+  email: z.string().trim().email('A valid login email is required.'),
+  // Mandatory login credentials: every employee gets a linked user account
+  // so they can log in immediately.
+  password: z.string().min(8, 'Password must be at least 8 characters.').max(128),
   employeeCode: z.string().min(1),
   firstName: z.string().min(1),
   lastName: z.string().min(1),

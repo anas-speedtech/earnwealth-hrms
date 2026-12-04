@@ -119,18 +119,10 @@ export default function EmployeeCreatePage() {
     if (form.deviceEnrollNo.trim() && !/^\d+$/.test(form.deviceEnrollNo)) {
       errors.deviceEnrollNo = 'Device enrollment number must be a whole number.';
     }
-    // HR Admin accounts are provisioned with a login from the start:
-    if (provisioningAdmin) {
-      if (!form.email.trim()) errors.email = 'Email is required for an HR Admin account.';
-      else if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(form.email.trim())) errors.email = 'Enter a valid email address.';
-      if (form.password.length < 8) errors.password = 'Password must be at least 8 characters.';
-    } else {
-      // Login credentials are optional; if a password is set, the email is
-      // required so the account is reachable.
-      if (form.password && form.password.length < 8) errors.password = 'Password must be at least 8 characters.';
-      if (form.password && !form.email.trim()) errors.email = 'Email is required when a password is provided.';
-      if (form.email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(form.email.trim())) errors.email = 'Enter a valid email address.';
-    }
+    // Login credentials are mandatory for both HR Admin and Employee accounts:
+    if (!form.email.trim()) errors.email = 'Email is required.';
+    else if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(form.email.trim())) errors.email = 'Enter a valid email address.';
+    if (form.password.length < 8) errors.password = 'Password must be at least 8 characters.';
     if (!form.joiningDate) errors.joiningDate = 'Joining date is required.';
     setFieldErrors(errors);
     return Object.keys(errors).length === 0;
@@ -184,9 +176,8 @@ export default function EmployeeCreatePage() {
           // A top-level / founder employee may have no manager — leave it
           // undefined in that case instead of sending 0 / NaN.
           reportingManagerId: form.reportingManagerId ? Number(form.reportingManagerId) : undefined,
-          // Optional login credentials — creates the linked user account.
-          email: form.email || undefined,
-          password: form.password || undefined,
+          email: form.email.trim(),
+          password: form.password,
           leaveTypes: selectedTypeIds,
         });
         setSuccess('Employee created successfully.');
@@ -303,16 +294,16 @@ export default function EmployeeCreatePage() {
               <div className="rounded-xl border border-slate-200/80 bg-slate-50/50 p-4">
                 <div className="mb-2.5 flex items-baseline justify-between gap-2">
                   <h4 className="text-[13px] font-semibold text-slate-700">
-                    Login Account {provisioningAdmin ? <span className="text-red-500">*</span> : '(optional)'}
+                    Login Account <span className="text-red-500">*</span>
                   </h4>
-                  {!provisioningAdmin && <p className="text-[11px] text-slate-400">Blank to invite later.</p>}
+                  <p className="text-[11px] text-slate-400">Required for employee login.</p>
                 </div>
                 <div className="space-y-3">
-                  <Field label={`Email${provisioningAdmin ? ' *' : ''}`} error={fieldErrors.email}>
-                    <input type="email" value={form.email} onChange={(e) => update('email', e.target.value)} disabled={isSubmitting} className={inputClass} placeholder="name@company.com" />
+                  <Field label="Email *" error={fieldErrors.email}>
+                    <input type="email" value={form.email} onChange={(e) => update('email', e.target.value)} disabled={isSubmitting} className={inputClass} placeholder="name@company.com" required />
                   </Field>
-                  <Field label={`Password${provisioningAdmin ? ' *' : ''}`} error={fieldErrors.password} helper="Min 8 characters.">
-                    <input type="password" value={form.password} onChange={(e) => update('password', e.target.value)} disabled={isSubmitting} className={inputClass} />
+                  <Field label="Password *" error={fieldErrors.password} helper="Min 8 characters.">
+                    <input type="password" value={form.password} onChange={(e) => update('password', e.target.value)} disabled={isSubmitting} className={inputClass} required />
                   </Field>
                 </div>
               </div>
