@@ -467,6 +467,61 @@ class UserManagementService {
       email: target.email,
     };
   }
+
+  /**
+   * Update an existing user's role.
+   * - SUPER_ADMIN may assign EMPLOYEE, HR_ADMIN, or SUPER_ADMIN (cannot demote self).
+   * - HR_ADMIN may assign EMPLOYEE or HR_ADMIN (cannot modify SUPER_ADMIN or promote to SUPER_ADMIN).
+   */
+  static async setRole(actor, targetUserId, newRole) {
+    const allowed = ['EMPLOYEE', 'HR_ADMIN', 'SUPER_ADMIN'];
+    const normalized = String(newRole || '').toUpperCase();
+    if (!allowed.includes(normalized)) {
+      throw new AppError(AppErrorCodes.INVALID_INPUT, 'Role must be EMPLOYEE, HR_ADMIN, or SUPER_ADMIN.', 400);
+    }
+
+    const prismaClient = getPrisma();
+    const targetId = Number(targetUserId);
+    const rows = await prismaClient.$queryRawUnsafe(
+      'SELECT id, name, email, role FROM users WHERE id = ? LIMIT 1',
+      targetId
+    );
+    if (!rows || !rows.length) {
+      throw new AppError(AppErrorCodes.NOT_FOUND, 'Account not found.', 404);
+    }
+    const target = rows[0];
+
+    if (actor.role !== 'SUPER_ADMIN') {
+      if (target.role === 'SUPER_ADMIN' || normalized === 'SUPER_ADMIN') {
+        throw new AppError(
+          AppErrorCodes.FORBIDDEN,
+          'Only Super Admin can assign or modify the Super Admin role.',
+          403
+        );
+      }
+    }
+    if (Number(actor.id) === targetId && normalized !== actor.role) {
+      throw new AppError(AppErrorCodes.FORBIDDEN, 'You cannot change your own role.', 403);
+    }
+
+    await prismaClient.$executeRawUnsafe(
+      'UPDATE users SET role = ?, updatedAt = NOW(3) WHERE id = ?',
+      normalized,
+      targetId
+    );
+
+    await AuthService.logAudit(
+      String(actor.id),
+      actor.role,
+      'CHANGE_USER_ROLE',
+      'User',
+      String(targetId),
+      JSON.stringify({ previousRole: target.role, newRole: normalized })
+    );
+    logger.info('User role updated', { actorId: actor.id, targetId, previousRole: target.role, newRole: normalized });
+
+    return { id: String(targetId), role: normalized };
+  }
 }
 
 module.exports = { UserManagementService };

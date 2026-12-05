@@ -1,6 +1,6 @@
 import { ReactNode, useState, useRef, useEffect } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { Bell, CheckCheck, ChevronDown, LogOut, Menu, Settings, UserRound } from 'lucide-react';
+import { ArrowLeft, Bell, CheckCheck, ChevronDown, LogOut, Menu, Settings, UserRound } from 'lucide-react';
 import { useAuth } from '../../contexts/AuthContext';
 import { useMobileNav } from './MobileNavContext';
 import { notificationService, AppNotification } from '../../services/notification.service';
@@ -9,6 +9,7 @@ interface HeaderProps {
   title: string;
   subtitle?: string;
   actions?: ReactNode;
+  backTo?: string;
 }
 
 /**
@@ -18,7 +19,7 @@ interface HeaderProps {
  * mobile (the drawer state is bridged through MobileNavContext, because the
  * Header is rendered inside the page, not the shell).
  */
-export default function Header({ title, subtitle, actions }: HeaderProps) {
+export default function Header({ title, subtitle, actions, backTo }: HeaderProps) {
   const { toggle: toggleMobileNav } = useMobileNav();
   const { user, logout, avatarUrl } = useAuth();
   const navigate = useNavigate();
@@ -94,6 +95,16 @@ export default function Header({ title, subtitle, actions }: HeaderProps) {
         >
           <Menu size={16} />
         </button>
+        {backTo && (
+          <Link
+            to={backTo}
+            aria-label="Back to list"
+            title="Back"
+            className="grid h-8 w-8 shrink-0 place-items-center rounded-lg border border-slate-200 text-slate-500 transition hover:bg-slate-100 hover:text-slate-800"
+          >
+            <ArrowLeft size={15} />
+          </Link>
+        )}
         <h1 className="truncate text-[15px] font-bold tracking-tight text-slate-900">{title}</h1>
         {subtitle && <p className="hidden truncate text-[12px] text-slate-400 md:block">{subtitle}</p>}
       </div>

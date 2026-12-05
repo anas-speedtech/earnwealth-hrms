@@ -106,6 +106,20 @@ router.patch(
   }
 );
 
+router.patch(
+  '/admin-users/:id/role',
+  authorize(Role.SUPER_ADMIN, Role.HR_ADMIN),
+  validateBody(z.object({ role: z.enum(['EMPLOYEE', 'HR_ADMIN', 'SUPER_ADMIN']) })),
+  async (req, res, next) => {
+    try {
+      const result = await UserManagementService.setRole(req.user, req.params.id, req.body.role);
+      res.json(result);
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
 // Reset any user's password. The Super Admin may reset HR Admin / Employee
 // (and their own) accounts; an HR Admin is limited to Employee accounts,
 // enforced again in the service so no route-level bypass mints the wrong scope.

@@ -1652,7 +1652,7 @@ export default function HRPayrollPage() {
                                   >
                                     {isSelected ? 'Hide' : 'View'}
                                   </button>
-                                  {record.status === 'DRAFT' && (
+                                  {['DRAFT', 'REJECTED'].includes(record.status) && (
                                     <>
                                       <button
                                         onClick={async () => {

@@ -126,7 +126,7 @@ export default function EmployeeDetailPage() {
 
   return (
     <DashboardShell role={userRole} userName={displayName} userEmail={employee.email || ''} onLogout={async () => {}}>
-      <Header title={`${employee.firstName} ${employee.lastName}`} subtitle={employee.employeeCode} />
+      <Header title={`${employee.firstName} ${employee.lastName}`} subtitle={employee.employeeCode} backTo="/admin/employees" />
       <div className="p-6">
         {error && (
           <div className="mb-5 rounded-xl border border-red-200 bg-red-50 p-4"><p className="text-[13px] text-red-700">{error}</p></div>
@@ -1018,20 +1018,53 @@ function SalaryTab({ employeeId, employeeName, canEdit }: { employeeId: string; 
         manualAmount,
       });
 
-      setRows((prev) =>
-        prev.map((r) =>
-          r.code === target.code
-            ? {
-                ...r,
-                monthly: res.monthly,
-                annual: res.annual,
-                manualInput: !r.formula ? String(res.monthly) : r.manualInput,
-                calculated: true,
-                calculating: false,
-              }
-            : r
-        )
+      const updatedRows = rows.map((r) =>
+        r.code === target.code
+          ? {
+              ...r,
+              monthly: res.monthly,
+              annual: res.annual,
+              manualInput: !r.formula ? String(res.monthly) : r.manualInput,
+              calculated: true,
+              calculating: false,
+            }
+          : r
       );
+
+      // If an earning row changed, refresh any already-calculated GROSS-dependent rows (e.g. ESIC)
+      let finalRows = updatedRows;
+      if (target.type === 'EARNING') {
+        const grossDependent = updatedRows.filter(
+          (r) => r.selected && r.calculated && r.code !== target.code && /\bGROSS\b/i.test(r.formula || '')
+        );
+        if (grossDependent.length > 0) {
+          const nextValues: Record<string, number> = {};
+          for (const r of updatedRows) {
+            if (r.selected && r.calculated) nextValues[r.code] = r.monthly;
+          }
+          for (const dep of grossDependent) {
+            try {
+              const depValues = { ...nextValues };
+              delete depValues[dep.code];
+              const depRes = await payrollService.calculateSalaryRow({
+                employeeId,
+                monthlyCTC: monthlyCtcInput,
+                code: dep.code,
+                currentValues: depValues,
+                manualAmount: null,
+              });
+              nextValues[dep.code] = depRes.monthly;
+              finalRows = finalRows.map((r) =>
+                r.code === dep.code ? { ...r, monthly: depRes.monthly, annual: depRes.annual } : r
+              );
+            } catch {
+              // keep existing value if dependent recalc fails
+            }
+          }
+        }
+      }
+
+      setRows(finalRows);
       setCtcSummary(null);
     } catch (err) {
       const msg = (err as { response?: { data?: { error?: { message?: string } } } })?.response?.data?.error?.message || `Could not calculate ${target.name}.`;

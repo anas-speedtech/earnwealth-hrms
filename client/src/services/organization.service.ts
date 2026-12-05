@@ -167,13 +167,18 @@ export const organizationService = {
    * surface standalone accounts that have no reachable employee record.
    */
   async getTeamAccounts(): Promise<TeamAccount[]> {
-    const { data } = await api.get<TeamAccount[]>('/admin-users', { params: { role: 'HR_ADMIN,EMPLOYEE' } });
+    const { data } = await api.get<TeamAccount[]>('/admin-users', { params: { role: 'SUPER_ADMIN,HR_ADMIN,EMPLOYEE' } });
     return data;
   },
 
   /** Activate / deactivate a login account (revokes its live sessions). */
   async setTeamAccountStatus(id: string, isActive: boolean): Promise<{ id: string; isActive: boolean }> {
     const { data } = await api.patch<{ id: string; isActive: boolean }>(`/admin-users/${id}/status`, { isActive });
+    return data;
+  },
+
+  async setTeamAccountRole(id: string, role: 'EMPLOYEE' | 'HR_ADMIN' | 'SUPER_ADMIN'): Promise<{ id: string; role: string }> {
+    const { data } = await api.patch<{ id: string; role: string }>(`/admin-users/${id}/role`, { role });
     return data;
   },
 

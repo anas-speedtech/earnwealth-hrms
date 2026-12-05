@@ -22,6 +22,8 @@ export default function SuperAdminPayrollApprovalPage() {
   const [approveComment, setApproveComment] = useState('');
   const [showApproveModal, setShowApproveModal] = useState(false);
   const [approvingId2, setApprovingId2] = useState<string | null>(null);
+  const [bulkApproving, setBulkApproving] = useState(false);
+  const [unlockingId, setUnlockingId] = useState<string | null>(null);
 
   const [monthFilter, setMonthFilter] = useState<number | ''>('');
   const [yearFilter, setYearFilter] = useState<number | ''>('');
@@ -89,6 +91,44 @@ export default function SuperAdminPayrollApprovalPage() {
     } finally {
       setRejectingId(null);
     }
+  };
+
+  const handleUnlockForRevision = async (record: PayrollRecordItem) => {
+    const reason = window.prompt('Enter reason to unlock this approved payroll back to Draft for HR revision:');
+    if (!reason || !reason.trim()) return;
+    setUnlockingId(record.id);
+    try {
+      await payrollService.unlockPayroll(record.id, reason.trim());
+      toast.success('Payroll unlocked back to Draft. HR Admin can now revise and re-submit.');
+      if (selectedPayroll?.id === record.id) setSelectedPayroll(null);
+      fetchPayrolls();
+    } catch (err: unknown) {
+      const message = (err as { response?: { data?: { error?: { message?: string } } } }).response?.data?.error?.message || 'Failed to unlock payroll.';
+      toast.error(message);
+    } finally {
+      setUnlockingId(null);
+    }
+  };
+
+  const handleBulkApprovePending = async () => {
+    const pending = payrolls.filter((p) => p.status === 'PENDING_APPROVAL');
+    if (pending.length === 0) return;
+    if (!window.confirm(`Approve all ${pending.length} pending payroll record(s)?`)) return;
+    setBulkApproving(true);
+    let ok = 0;
+    let failed = 0;
+    for (const rec of pending) {
+      try {
+        await payrollService.approvePayroll(rec.id, 'Bulk approved by Super Admin');
+        ok += 1;
+      } catch {
+        failed += 1;
+      }
+    }
+    setBulkApproving(false);
+    if (ok > 0) toast.success(`Approved ${ok} payroll record(s).`);
+    if (failed > 0) toast.error(`${failed} record(s) could not be approved (check PT / details).`);
+    fetchPayrolls();
   };
 
   const openReject = (payroll: PayrollRecordItem) => {
@@ -182,6 +222,45 @@ export default function SuperAdminPayrollApprovalPage() {
           </div>
         </div>
 
+        {/* Accumulated Payout Summary */}
+        {!loading && payrolls.length > 0 && (
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
+            <div className="bg-white rounded-xl border border-slate-200 p-4">
+              <p className="text-[11px] font-medium uppercase text-slate-500">Employees in View</p>
+              <p className="text-xl font-bold text-slate-900 mt-1">{payrolls.length}</p>
+            </div>
+            <div className="bg-white rounded-xl border border-slate-200 p-4">
+              <p className="text-[11px] font-medium uppercase text-slate-500">Total Gross Earnings</p>
+              <p className="text-xl font-bold text-emerald-700 mt-1">
+                {formatCurrency(String(payrolls.reduce((s, p) => s + Number(p.grossEarnings || 0), 0)))}
+              </p>
+            </div>
+            <div className="bg-white rounded-xl border border-slate-200 p-4">
+              <p className="text-[11px] font-medium uppercase text-slate-500">Total Deductions</p>
+              <p className="text-xl font-bold text-red-700 mt-1">
+                {formatCurrency(String(payrolls.reduce((s, p) => s + Number(p.totalDeductions || 0), 0)))}
+              </p>
+            </div>
+            <div className="bg-cyan-50 rounded-xl border border-cyan-200 p-4 flex items-center justify-between gap-2">
+              <div>
+                <p className="text-[11px] font-medium uppercase text-cyan-800">Net Payout Going Out</p>
+                <p className="text-xl font-bold text-cyan-950 mt-1">
+                  {formatCurrency(String(payrolls.reduce((s, p) => s + Number(p.netPay || 0), 0)))}
+                </p>
+              </div>
+              {payrolls.some((p) => p.status === 'PENDING_APPROVAL') && (
+                <button
+                  onClick={handleBulkApprovePending}
+                  disabled={bulkApproving}
+                  className="px-3 py-1.5 bg-green-600 text-white text-xs font-medium rounded-lg hover:bg-green-700 disabled:opacity-50 shrink-0"
+                >
+                  {bulkApproving ? 'Approving…' : 'Approve All'}
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+
         {/* Payroll List */}
         <div className="bg-white rounded-xl border border-slate-200">
           {loading ? (
@@ -207,7 +286,13 @@ export default function SuperAdminPayrollApprovalPage() {
                 <tbody className="divide-y divide-slate-200">
                   {payrolls.map((record) => (
                     <tr key={record.id} className="hover:bg-slate-50">
-                      <td className="px-6 py-4 text-[13px] text-slate-900 font-mono">{record.employeeId}</td>
+                      <td className="px-6 py-4 text-[13px] text-slate-900">
+                        <div className="font-medium">{record.employeeName || `Employee #${record.employeeId}`}</div>
+                        <div className="text-xs text-slate-400">
+                          {record.employeeCode ? `${record.employeeCode} · ` : ''}
+                          {MONTH_NAMES[(record.month || 1) - 1]} {record.year}
+                        </div>
+                      </td>
                       <td className="px-6 py-4">
                         {statusBadge(record.status)}
                         {record.rejectionReason && (
@@ -245,6 +330,16 @@ export default function SuperAdminPayrollApprovalPage() {
                                 Reject
                               </button>
                             </>
+                          )}
+                          {record.status === 'APPROVED' && !record.paidAt && (
+                            <button
+                              onClick={() => handleUnlockForRevision(record)}
+                              disabled={unlockingId === record.id}
+                              className="text-xs border border-amber-300 text-amber-800 bg-amber-50 px-2 py-1 rounded hover:bg-amber-100 disabled:opacity-50"
+                              title="Unlock back to Draft so HR can revise and re-submit"
+                            >
+                              {unlockingId === record.id ? '…' : 'Unlock'}
+                            </button>
                           )}
                         </div>
                       </td>

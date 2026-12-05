@@ -1341,6 +1341,7 @@ class PayrollService {
     const formulaText = payhead.formula ? String(payhead.formula).trim() : '';
     const hasRealFormula = Boolean(formulaText && formulaText !== '0');
     const isPtRow = codeUpper === 'PT' || /professional tax/i.test(payhead.name || '');
+    const isEsiRow = ['ESI', 'ESIC', 'ESI_EMP', 'ESI_ER'].includes(codeUpper) || /^esi/i.test(payhead.name || '');
     let monthly = 0;
     let annualOverride = null;
 
@@ -1363,7 +1364,19 @@ class PayrollService {
           400
         );
       }
-      monthly = round(PayrollFormulaEngine.evaluate(formulaText, values));
+      const evaluated = PayrollFormulaEngine.evaluate(formulaText, values);
+      if (isEsiRow) {
+        const esicCeiling = Number(rules.esicWageCeiling) || 21000;
+        const grossForEsi = Number(values.GROSS) || 0;
+        if (esiOverride === 'OFF' || (esiOverride !== 'ON' && grossForEsi > esicCeiling)) {
+          monthly = 0;
+        } else {
+          // Statutory ESIC: always rounded UP to the nearest whole rupee
+          monthly = evaluated > 0 ? Math.ceil(evaluated - 1e-9) : 0;
+        }
+      } else {
+        monthly = round(evaluated);
+      }
       if (monthly < 0) {
         throw new AppError(AppErrorCodes.VALIDATION_ERROR, `Component "${payhead.name}" computed a negative amount.`, 400);
       }
@@ -2214,8 +2227,8 @@ class PayrollService {
       throw new AppError(PayrollErrorCodes.PAYROLL_NOT_FOUND, 'Payroll not found.', 404);
     }
 
-    if (payroll.status !== 'DRAFT') {
-      throw new AppError(PayrollErrorCodes.PAYROLL_APPROVAL_FAILED, 'Only draft payroll can be submitted.', 400);
+    if (!['DRAFT', 'REJECTED'].includes(payroll.status)) {
+      throw new AppError(PayrollErrorCodes.PAYROLL_APPROVAL_FAILED, 'Only draft or rejected payroll can be submitted.', 400);
     }
 
     const components = await prismaClient.payrollComponent.findMany({
@@ -2389,30 +2402,42 @@ class PayrollService {
     return this.formatPayrollRecord(updated);
   }
 
-  // Authorized unlock of a LOCKED record, back to APPROVED, with a mandatory
-  // reason. This is the only path that reopens a frozen record; the audit log
-  // records the actor, timestamp, and before/after values.
+  // Authorized unlock of an APPROVED / LOCKED record back to DRAFT, with a
+  // mandatory reason, so HR Admin can edit/recalculate and re-submit through
+  // the full approval cycle again.
   static async unlockPayroll(reqUser, payrollId, reason) {
     if (reqUser.role !== Role.SUPER_ADMIN) {
       throw new AppError(AppErrorCodes.FORBIDDEN, 'Only Super Admin can unlock a payroll record.', 403);
     }
     if (!reason || !reason.trim()) {
-      throw new AppError(AppErrorCodes.VALIDATION_ERROR, 'A correction reason is required to unlock a locked payroll record.', 400);
+      throw new AppError(AppErrorCodes.VALIDATION_ERROR, 'A correction reason is required to unlock an approved payroll record.', 400);
     }
     const prismaClient = getPrisma();
     const payroll = await prismaClient.payrollRecord.findUnique({ where: { id: Number(payrollId) } });
     if (!payroll) throw new AppError(PayrollErrorCodes.PAYROLL_NOT_FOUND, 'Payroll record not found.', 404);
-    if (payroll.status !== 'APPROVED' || !payroll.lockedAt) {
-      throw new AppError(AppErrorCodes.VALIDATION_ERROR, 'Only a locked, approved payroll record can be unlocked.', 409);
+    if (payroll.status !== 'APPROVED') {
+      throw new AppError(AppErrorCodes.VALIDATION_ERROR, 'Only an approved payroll record can be unlocked for revision.', 409);
+    }
+    if (payroll.paidAt) {
+      throw new AppError(PayrollErrorCodes.PAYROLL_LOCKED, 'Paid payroll records cannot be unlocked.', 409);
     }
     const updated = await prismaClient.payrollRecord.update({
       where: { id: payroll.id },
-      data: { lockedAt: null, lockedBy: null },
+      data: {
+        status: 'DRAFT',
+        lockedAt: null,
+        lockedBy: null,
+        approvedAt: null,
+        approvedBy: null,
+        rejectionReason: null,
+      },
+      include: { components: { orderBy: { sortOrder: 'asc' } } },
     });
     await this.writePayrollAudit(prismaClient, {
       payrollRecordId: payroll.id, actorId: reqUser.id,
       action: 'PAYROLL_UNLOCKED', reason: reason.trim(),
-      beforeValue: { lockedAt: payroll.lockedAt, lockedBy: payroll.lockedBy }, afterValue: updated,
+      beforeValue: { status: payroll.status, lockedAt: payroll.lockedAt, approvedAt: payroll.approvedAt },
+      afterValue: updated,
     });
     return this.formatPayrollRecord(updated);
   }
@@ -2612,8 +2637,8 @@ class PayrollService {
     if (!existing) {
       throw new AppError(PayrollErrorCodes.PAYROLL_NOT_FOUND, 'Payroll record not found.', 404);
     }
-    if (existing.status !== 'DRAFT') {
-      throw new AppError(AppErrorCodes.CONFLICT, 'Only DRAFT payroll records can be deleted.', 409);
+    if (!['DRAFT', 'REJECTED'].includes(existing.status)) {
+      throw new AppError(AppErrorCodes.CONFLICT, 'Only DRAFT or REJECTED payroll records can be deleted.', 409);
     }
     await prismaClient.payrollRecord.delete({ where: { id } });
     logger.info(`Draft payroll ${id} deleted by ${reqUser.email}`);
@@ -2630,8 +2655,8 @@ class PayrollService {
     if (!existing) {
       throw new AppError(PayrollErrorCodes.PAYROLL_NOT_FOUND, 'Payroll record not found.', 404);
     }
-    if (existing.status !== 'DRAFT') {
-      throw new AppError(AppErrorCodes.CONFLICT, 'Only DRAFT payroll records can be recalculated.', 409);
+    if (!['DRAFT', 'REJECTED'].includes(existing.status)) {
+      throw new AppError(AppErrorCodes.CONFLICT, 'Only DRAFT or REJECTED payroll records can be recalculated.', 409);
     }
     await prismaClient.payrollRecord.delete({ where: { id } });
     return this.createPayroll(reqUser, {

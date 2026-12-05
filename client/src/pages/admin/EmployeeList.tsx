@@ -21,6 +21,7 @@ const STATUS_OPTIONS = [
 ];
 
 const ROLE_LABELS: Record<string, string> = {
+  SUPER_ADMIN: 'Super Admin',
   HR_ADMIN: 'HR Admin',
   EMPLOYEE: 'Employee',
 };
@@ -68,6 +69,7 @@ export default function EmployeeListPage() {
   const [deleteTarget, setDeleteTarget] = useState<TeamAccount | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [togglingId, setTogglingId] = useState<string | null>(null);
+  const [roleBusyId, setRoleBusyId] = useState<string | null>(null);
   const [provisionTarget, setProvisionTarget] = useState<Employee | null>(null);
   const [provisionEmail, setProvisionEmail] = useState('');
   const [provisionPassword, setProvisionPassword] = useState('');
@@ -166,6 +168,23 @@ export default function EmployeeListPage() {
   };
 
   // ---- Account actions (keyed by users.id) ----
+
+  const handleRoleChange = async (account: TeamAccount, newRole: 'EMPLOYEE' | 'HR_ADMIN' | 'SUPER_ADMIN') => {
+    if (account.role === newRole || roleBusyId) return;
+    setRoleBusyId(account.id);
+    try {
+      await organizationService.setTeamAccountRole(account.id, newRole);
+      toast.success(`Role updated to ${ROLE_LABELS[newRole] || newRole} for ${account.name}.`);
+      await fetchAccounts();
+    } catch (err: unknown) {
+      const message =
+        (err as { response?: { data?: { error?: { message?: string } } } })?.response?.data?.error
+          ?.message || 'Could not update role.';
+      toast.error(message);
+    } finally {
+      setRoleBusyId(null);
+    }
+  };
 
   const openProvision = (emp: Employee) => {
     setProvisionTarget(emp);
@@ -404,13 +423,34 @@ export default function EmployeeListPage() {
                         </td>
                         <td className="px-4 py-3">
                           {account ? (
-                            <span className={`inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-medium ring-1 ring-inset ${
-                              account.role === 'HR_ADMIN'
-                                ? 'bg-purple-50 text-purple-700 ring-purple-200'
-                                : 'bg-slate-100 text-slate-600 ring-slate-200/80'
-                            }`}>
-                              {ROLE_LABELS[account.role] || account.role}
-                            </span>
+                            canManage && account.id !== user?.id && (user?.role === 'SUPER_ADMIN' || account.role !== 'SUPER_ADMIN') ? (
+                              <select
+                                value={account.role}
+                                disabled={roleBusyId === account.id}
+                                onChange={(e) => void handleRoleChange(account, e.target.value as 'EMPLOYEE' | 'HR_ADMIN' | 'SUPER_ADMIN')}
+                                className={`h-7 rounded-full border px-2.5 text-[11px] font-medium outline-none transition ${
+                                  account.role === 'SUPER_ADMIN'
+                                    ? 'border-cyan-200 bg-cyan-50 text-cyan-700'
+                                    : account.role === 'HR_ADMIN'
+                                      ? 'border-purple-200 bg-purple-50 text-purple-700'
+                                      : 'border-slate-200 bg-slate-100 text-slate-700'
+                                } disabled:opacity-50`}
+                              >
+                                <option value="EMPLOYEE">Employee</option>
+                                <option value="HR_ADMIN">HR Admin</option>
+                                {user?.role === 'SUPER_ADMIN' && <option value="SUPER_ADMIN">Super Admin</option>}
+                              </select>
+                            ) : (
+                              <span className={`inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-medium ring-1 ring-inset ${
+                                account.role === 'SUPER_ADMIN'
+                                  ? 'bg-cyan-50 text-cyan-700 ring-cyan-200'
+                                  : account.role === 'HR_ADMIN'
+                                    ? 'bg-purple-50 text-purple-700 ring-purple-200'
+                                    : 'bg-slate-100 text-slate-600 ring-slate-200/80'
+                              }`}>
+                                {ROLE_LABELS[account.role] || account.role}
+                              </span>
+                            )
                           ) : (
                             <span className="text-xs text-slate-300">No account</span>
                           )}
