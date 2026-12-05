@@ -2355,6 +2355,9 @@ class PayrollService {
       throw new AppError(PayrollErrorCodes.PAYROLL_LOCKED,
         `This payroll is ${payroll.status.toLowerCase()} and immutable. Unlock the payroll period and create a correction record to ${action}.`, 409);
     }
+    if (payroll.status === 'PENDING_APPROVAL') {
+      throw new AppError(PayrollErrorCodes.PAYROLL_LOCKED, 'Payroll submitted for approval cannot be modified.', 409);
+    }
     if (payroll.status === 'APPROVED') {
       throw new AppError(PayrollErrorCodes.PAYROLL_LOCKED, 'Approved payroll cannot be modified.', 409);
     }

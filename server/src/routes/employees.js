@@ -41,7 +41,7 @@ const createSchema = z.object({
   departmentId: z.coerce.string().optional().default(''),
   joiningDate: z.string(),
   status: z.string().default('ACTIVE').transform((value) => value.toUpperCase()),
-  role: z.enum(['EMPLOYEE']).optional(),
+  role: z.enum(['EMPLOYEE', 'HR_ADMIN', 'SUPER_ADMIN']).optional().default('EMPLOYEE'),
   departmentText: z.string().optional(),
   // Leave types this employee is entitled to (IDs from the leave-types list).
   // When omitted the employee starts with no configured leave balances.

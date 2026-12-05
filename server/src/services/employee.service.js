@@ -371,6 +371,14 @@ class EmployeeService {
     // linked user row BEFORE the employee insert so the FK can be set in one
     // statement. Without a password the employee record is created without
     // login access (provisioned via the invite flow later).
+    const requestedRole = String(data.role || Role.EMPLOYEE).toUpperCase();
+    if (![Role.EMPLOYEE, Role.HR_ADMIN, Role.SUPER_ADMIN].includes(requestedRole)) {
+      throw new AppError(AppErrorCodes.INVALID_INPUT, 'Invalid role selected.', 400);
+    }
+    if (requestedRole === Role.SUPER_ADMIN && reqUser.role !== Role.SUPER_ADMIN) {
+      throw new AppError(AppErrorCodes.FORBIDDEN, 'Only Super Admin can create a Super Admin account.', 403);
+    }
+
     let linkedUserId = data.userId ? Number(data.userId) : null;
     const email = (data.email || '').trim().toLowerCase();
     if (data.password && email) {
@@ -383,10 +391,11 @@ class EmployeeService {
       }
       const passwordHash = await hashPassword(data.password);
       const userInserted = await prismaClient.$executeRawUnsafe(
-        "INSERT INTO users (name, email, passwordHash, role, isActive, createdAt, updatedAt) VALUES (?, ?, ?, 'EMPLOYEE', 1, NOW(3), NOW(3))",
+        'INSERT INTO users (name, email, passwordHash, role, isActive, createdAt, updatedAt) VALUES (?, ?, ?, ?, 1, NOW(3), NOW(3))',
         name,
         email,
-        passwordHash
+        passwordHash,
+        requestedRole
       );
       const userRows = await prismaClient.$queryRawUnsafe(
         'SELECT id FROM users WHERE email = ? LIMIT 1',

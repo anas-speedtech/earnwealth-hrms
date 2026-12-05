@@ -23,8 +23,9 @@ export default function SuperAdminPayrollApprovalPage() {
   const [showApproveModal, setShowApproveModal] = useState(false);
   const [approvingId2, setApprovingId2] = useState<string | null>(null);
 
-  const month = new Date().getMonth() + 1;
-  const year = new Date().getFullYear();
+  const [monthFilter, setMonthFilter] = useState<number | ''>('');
+  const [yearFilter, setYearFilter] = useState<number | ''>('');
+  const currentYear = new Date().getFullYear();
 
   const fetchPayrolls = useCallback(async () => {
     setLoading(true);
@@ -33,14 +34,19 @@ export default function SuperAdminPayrollApprovalPage() {
       if (activeTab === 'pending') status = 'PENDING_APPROVAL';
       else if (activeTab === 'approved') status = 'APPROVED';
 
-      const result = await payrollService.listPayrolls({ page: 1, status, month, year });
+      const result = await payrollService.listPayrolls({
+        page: 1,
+        status,
+        ...(monthFilter ? { month: monthFilter } : {}),
+        ...(yearFilter ? { year: yearFilter } : {}),
+      });
       setPayrolls(result.payrolls);
     } catch {
       toast.error('Failed to load payroll records.');
     } finally {
       setLoading(false);
     }
-  }, [activeTab, month, year]);
+  }, [activeTab, monthFilter, yearFilter]);
 
   useEffect(() => {
     fetchPayrolls();
@@ -152,8 +158,27 @@ export default function SuperAdminPayrollApprovalPage() {
               {tab.label} {tab.count !== undefined && `(${tab.count})`}
             </button>
           ))}
-          <div className="ml-auto text-xs text-slate-500">
-            Showing: {MONTH_NAMES[month - 1]} {year}
+          <div className="ml-auto flex items-center gap-2">
+            <select
+              value={monthFilter}
+              onChange={(e) => setMonthFilter(e.target.value ? Number(e.target.value) : '')}
+              className="px-2.5 py-1.5 text-xs border border-slate-200 rounded-lg bg-white text-slate-700"
+            >
+              <option value="">All Months</option>
+              {MONTH_NAMES.map((m, i) => (
+                <option key={m} value={i + 1}>{m}</option>
+              ))}
+            </select>
+            <select
+              value={yearFilter}
+              onChange={(e) => setYearFilter(e.target.value ? Number(e.target.value) : '')}
+              className="px-2.5 py-1.5 text-xs border border-slate-200 rounded-lg bg-white text-slate-700"
+            >
+              <option value="">All Years</option>
+              {[currentYear, currentYear - 1, currentYear - 2].map((y) => (
+                <option key={y} value={y}>{y}</option>
+              ))}
+            </select>
           </div>
         </div>
 

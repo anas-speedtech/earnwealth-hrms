@@ -58,8 +58,8 @@ export default function EmployeeCreatePage() {
 
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
 
-  const role: 'HR_ADMIN' | 'EMPLOYEE' = user?.role === 'SUPER_ADMIN' ? 'HR_ADMIN' : 'EMPLOYEE';
-  const provisioningAdmin = role === 'HR_ADMIN';
+  const [selectedRole, setSelectedRole] = useState<'EMPLOYEE' | 'HR_ADMIN' | 'SUPER_ADMIN'>('EMPLOYEE');
+  const isSuperAdmin = user?.role === 'SUPER_ADMIN';
 
   useEffect(() => {
     async function load() {
@@ -141,50 +141,29 @@ export default function EmployeeCreatePage() {
     const selectedTypeIds = leaveTypes.filter((t) => selectedLeaveTypes[t.id]).map((t) => t.id);
 
     try {
-      if (provisioningAdmin) {
-        // HR Admin provisioning goes through the account endpoint (the
-        // "Add HR Admin" behaviour the Accounts modal used to have).
-        const managerName = employees.find((m) => m.id === form.reportingManagerId)?.name;
-        await organizationService.createAdminAccount({
-          name: `${form.firstName.trim()} ${form.lastName.trim()}`.trim(),
-          email: form.email.trim(),
-          password: form.password,
-          role: 'HR_ADMIN',
-          employeeCode: form.employeeCode,
-          designation: form.designation || undefined,
-          grade: form.grade.trim() || undefined,
-          reportingManager: managerName || undefined,
-          joiningDate: form.joiningDate || undefined,
-          leaveTypes: selectedTypeIds,
-        });
-        setSuccess('HR Admin account created successfully.');
-      } else {
-        await organizationService.createEmployee({
-          employeeCode: form.employeeCode,
-          firstName: form.firstName,
-          lastName: form.lastName,
-          designation: form.designation,
-          grade: form.grade.trim() || undefined,
-          deviceEnrollNo: form.deviceEnrollNo.trim() || undefined,
-          // Salary/allowances/deductions are configured in Payroll (salary
-          // structure) — the record is created with zeroed pay fields here.
-          basicSalary: '0',
-          departmentId: form.departmentId || undefined,
-          joiningDate: form.joiningDate,
-          status: form.status,
-          // Mandatory: every employee must map to a higher person.
-          // A top-level / founder employee may have no manager — leave it
-          // undefined in that case instead of sending 0 / NaN.
-          reportingManagerId: form.reportingManagerId ? Number(form.reportingManagerId) : undefined,
-          email: form.email.trim(),
-          password: form.password,
-          leaveTypes: selectedTypeIds,
-        });
-        setSuccess('Employee created successfully.');
-      }
+      await organizationService.createEmployee({
+        employeeCode: form.employeeCode,
+        firstName: form.firstName,
+        lastName: form.lastName,
+        designation: form.designation,
+        grade: form.grade.trim() || undefined,
+        deviceEnrollNo: form.deviceEnrollNo.trim() || undefined,
+        // Salary/allowances/deductions are configured in Payroll (salary
+        // structure) — the record is created with zeroed pay fields here.
+        basicSalary: '0',
+        departmentId: form.departmentId || undefined,
+        joiningDate: form.joiningDate,
+        status: form.status,
+        reportingManagerId: form.reportingManagerId ? Number(form.reportingManagerId) : undefined,
+        email: form.email.trim(),
+        password: form.password,
+        role: selectedRole,
+        leaveTypes: selectedTypeIds,
+      });
+      setSuccess('Team member created successfully.');
       setTimeout(() => navigate('/admin/employees'), 1500);
     } catch (err) {
-      const message = err instanceof Error ? err.message : provisioningAdmin ? 'Failed to create the account.' : 'Failed to create employee.';
+      const message = err instanceof Error ? err.message : 'Failed to create team member.';
       if (message.includes('code')) setFieldErrors((prev) => ({ ...prev, employeeCode: message }));
       else if (message.includes('department')) setFieldErrors((prev) => ({ ...prev, departmentId: message }));
       else setError(message);
@@ -206,7 +185,7 @@ export default function EmployeeCreatePage() {
 
   return (
     <DashboardShell role={user?.role || ''} userName={user?.email || ''} userEmail={user?.email || ''} onLogout={async () => {}}>
-      <Header title={provisioningAdmin ? 'Add HR Admin' : 'Add Employee'} subtitle="Create a new record" />
+      <Header title="Add Team Member" subtitle="Create a new employee and login account" />
       <div className="p-5 sm:p-6">
         {/* Wide + centred so the full content width is used on large
             screens (matches the max-w-6xl the Accounts page uses). */}
@@ -225,7 +204,6 @@ export default function EmployeeCreatePage() {
           <form onSubmit={handleSubmit} className="space-y-4 rounded-2xl border border-slate-200/80 bg-white p-5 shadow-[0_1px_2px_rgba(15,23,42,0.04),0_8px_24px_-16px_rgba(15,23,42,0.12)]">
             <p className="text-xs text-slate-400">
               Required fields are marked <span className="text-red-500">*</span>.
-              {provisioningAdmin ? ' HR Admin accounts always get a linked login.' : ''}
             </p>
 
             {/* Row 1: identity + date — 4 across on wide screens */}
@@ -281,12 +259,10 @@ export default function EmployeeCreatePage() {
                   {employees.map((m) => <option key={m.id} value={m.id}>{m.name} ({m.employeeCode})</option>)}
                 </select>
               </Field>
-              {!provisioningAdmin && (
-                <div className="flex items-center rounded-lg border border-dashed border-slate-200 bg-slate-50/40 px-3.5 py-2 text-[12px] text-slate-400">
-                  Give every employee a manager where one exists. The very first / top-level employee
-                  (founder, CEO) stays unassigned — approvals and notifications for that person fall back to HR.
-                </div>
-              )}
+              <div className="flex items-center rounded-lg border border-dashed border-slate-200 bg-slate-50/40 px-3.5 py-2 text-[12px] text-slate-400">
+                Give every employee a manager where one exists. The very first / top-level employee
+                (founder, CEO) stays unassigned — approvals and notifications for that person fall back to HR.
+              </div>
             </div>
 
             {/* Row 4: login + leave types — side by side to use the width */}
@@ -299,6 +275,18 @@ export default function EmployeeCreatePage() {
                   <p className="text-[11px] text-slate-400">Required for employee login.</p>
                 </div>
                 <div className="space-y-3">
+                  <Field label="Role *">
+                    <select
+                      value={selectedRole}
+                      onChange={(e) => setSelectedRole(e.target.value as 'EMPLOYEE' | 'HR_ADMIN' | 'SUPER_ADMIN')}
+                      disabled={isSubmitting}
+                      className={inputClass}
+                    >
+                      <option value="EMPLOYEE">Employee</option>
+                      <option value="HR_ADMIN">HR Admin</option>
+                      {isSuperAdmin && <option value="SUPER_ADMIN">Super Admin</option>}
+                    </select>
+                  </Field>
                   <Field label="Email *" error={fieldErrors.email}>
                     <input type="email" value={form.email} onChange={(e) => update('email', e.target.value)} disabled={isSubmitting} className={inputClass} placeholder="name@company.com" required />
                   </Field>
@@ -335,7 +323,7 @@ export default function EmployeeCreatePage() {
 
             <div className="flex items-center gap-2.5 border-t border-slate-100 pt-4">
               <Button type="submit" isLoading={isSubmitting} className="min-w-[160px]">
-                {isSubmitting ? 'Creating…' : provisioningAdmin ? 'Create HR Admin' : 'Create Employee'}
+                {isSubmitting ? 'Creating…' : 'Create Team Member'}
               </Button>
               <Button type="button" variant="secondary" onClick={() => navigate('/admin/employees')}>
                 Cancel

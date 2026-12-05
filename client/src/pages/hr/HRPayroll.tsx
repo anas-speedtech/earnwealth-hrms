@@ -1791,7 +1791,7 @@ export default function HRPayrollPage() {
                         <tbody className="divide-y divide-slate-100">
                           {detailComponents.map((comp, idx) => {
                             const isMemo = comp.type === 'MEMO';
-                            const isMutable = !detailRecord.lockedAt && !['APPROVED', 'LOCKED', 'PAID'].includes(detailRecord.status);
+                            const isMutable = !detailRecord.lockedAt && !['PENDING_APPROVAL', 'APPROVED', 'LOCKED', 'PAID'].includes(detailRecord.status);
                             const canRemove = isMutable && !isMemo && (!comp.id || !comp.salaryComponentId);
                             return (
                             <tr key={comp.id || `new-${idx}`}>
@@ -1845,7 +1845,7 @@ export default function HRPayrollPage() {
                     )}
                   </div>
                   <div className="px-4 pb-4">
-                    {!detailRecord.lockedAt && !['APPROVED', 'LOCKED', 'PAID'].includes(detailRecord.status) && (
+                    {!detailRecord.lockedAt && !['PENDING_APPROVAL', 'APPROVED', 'LOCKED', 'PAID'].includes(detailRecord.status) && (
                       <div className="pt-3 border-t border-slate-200">
                         <p className="text-[11px] font-medium text-slate-600 uppercase mb-2">
                           Add Component (Addition / Deduction)
@@ -1886,6 +1886,11 @@ export default function HRPayrollPage() {
                           Click Save above to include added components in this month&apos;s payout before freezing/approving.
                         </p>
                       </div>
+                    )}
+                    {detailRecord.status === 'PENDING_APPROVAL' && !detailRecord.lockedAt && (
+                      <p className="mt-3 text-[11px] text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
+                        This record is submitted for approval and cannot be edited.
+                      </p>
                     )}
                     {detailRecord.lockedAt && (
                       <p className="mt-3 text-[11px] text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">

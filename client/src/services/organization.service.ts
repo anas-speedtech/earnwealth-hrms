@@ -217,6 +217,7 @@ export const organizationService = {
     // a linked user account so they can sign in.
     email?: string;
     password?: string;
+    role?: 'EMPLOYEE' | 'HR_ADMIN' | 'SUPER_ADMIN';
     // Leave types to configure for the new employee (ids from the leave-type
     // list). Seeds a balance row per type so the dashboard / apply-leave
     // screens immediately show only their types.
