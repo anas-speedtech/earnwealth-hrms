@@ -8,9 +8,8 @@ import Spinner from '../../components/ui/Spinner';
 import RoleControlPanel from '../../components/RoleControlPanel';
 import Modal from '../../components/ui/Modal';
 import { useAuth } from '../../contexts/AuthContext';
-import { payrollService, SalaryPayhead, SalaryRules, SalaryCalculateResult, ConfigAuditEntry } from '../../services/payroll.service';
+import { payrollService, SalaryPayhead, SalaryCalculateResult, ConfigAuditEntry } from '../../services/payroll.service';
 import { wfhService, WFHAllocation } from '../../services/wfh.service';
-import { previewSalarySplitLocal } from '../../utils/salary';
 import { formatCurrency } from '../../utils/formatters';
 import toast from 'react-hot-toast';
 
@@ -598,24 +597,11 @@ function SalaryComponentsPanel({ payheads, loading, onChanged }: { payheads: Sal
   );
 }
 
-/* ---------------- Calculation (payhead formulas + salary rules) ---------------- */
+/* ---------------- Calculation (payhead formulas) ---------------- */
 
 function CalculationPanel({ payheads, onFormulaSaved }: { payheads: SalaryPayhead[]; onFormulaSaved: () => void }) {
-  const [rules, setRules] = useState<SalaryRules | null>(null);
-  const [rulesLoading, setRulesLoading] = useState(true);
-  const [rulesSaving, setRulesSaving] = useState(false);
-  const [previewCtc, setPreviewCtc] = useState('600000');
   const [formulaDrafts, setFormulaDrafts] = useState<Record<string, string>>({});
   const [savingCode, setSavingCode] = useState<string | null>(null);
-
-  useEffect(() => {
-    let mounted = true;
-    payrollService.getSalaryRules()
-      .then((r) => { if (mounted) setRules(r); })
-      .catch(() => { if (mounted) setRules(null); })
-      .finally(() => { if (mounted) setRulesLoading(false); });
-    return () => { mounted = false; };
-  }, []);
 
   // Seed the editable formula drafts from the loaded payheads.
   useEffect(() => {
@@ -627,22 +613,6 @@ function CalculationPanel({ payheads, onFormulaSaved }: { payheads: SalaryPayhea
       return next;
     });
   }, [payheads]);
-
-  const setRuleField = (field: keyof SalaryRules, value: number | string) =>
-    setRules((prev) => (prev ? { ...prev, [field]: value } : prev));
-
-  const handleSaveRules = async () => {
-    if (!rules) return;
-    setRulesSaving(true);
-    try {
-      setRules(await payrollService.updateSalaryRules(rules));
-      toast.success('Calculation configuration saved.');
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'Could not save the configuration.');
-    } finally {
-      setRulesSaving(false);
-    }
-  };
 
   const handleSaveFormula = async (payhead: SalaryPayhead) => {
     setSavingCode(payhead.id);
@@ -659,11 +629,9 @@ function CalculationPanel({ payheads, onFormulaSaved }: { payheads: SalaryPayhea
     }
   };
 
-  const rulesPreview = rules ? previewSalarySplitLocal(Number(previewCtc) || 0, rules) : null;
-
   return (
     <div className="space-y-5">
-      {/* 1 · Payhead formulas — the Calculate action on the Salary tab evaluates these */}
+      {/* Payhead formulas — the Calculate action on the Salary tab evaluates these */}
       <div className={CARD}>
         <h3 className="mb-1 text-[15px] font-semibold text-slate-900">Component Formulas</h3>
         <p className="mb-4 text-[12px] text-slate-500">
@@ -696,81 +664,6 @@ function CalculationPanel({ payheads, onFormulaSaved }: { payheads: SalaryPayhea
               </div>
             ))}
           </div>
-        )}
-      </div>
-
-      {/* 2 · Standard split rules (Basic/HRA/PF/ESIC/PT) + live preview */}
-      <div className={CARD}>
-        <h3 className="mb-1 text-[15px] font-semibold text-slate-900">Standard Split</h3>
-        <p className="mb-4 text-[12px] text-slate-500">
-          Used when a salary structure is auto-generated: Basic, HRA, Provident Fund, ESIC and Profession Tax.
-        </p>
-        {rulesLoading ? (
-          <div className="flex items-center justify-center gap-2.5 py-10 text-[13px] text-slate-500"><Spinner size="sm" /> Loading…</div>
-        ) : rules ? (
-          <>
-            <div className="grid grid-cols-2 gap-4 md:grid-cols-4">
-              {([
-                ['basicPct', 'Basic (% of CTC)'],
-                ['hraPctOfBasic', 'HRA (% of Basic)'],
-                ['pfPct', 'PF (%)'],
-                ['pfWageCap', 'PF Wage Cap (₹)'],
-                ['pfCap', 'PF Cap (legacy, on Basic)'],
-                ['esicEmployerPct', 'ESI Employer (%)'],
-                ['esicEmployeePct', 'ESI Employee (%)'],
-                ['esicWageCeiling', 'ESI Wage Ceiling (₹)'],
-                ['professionTax', 'Profession Tax (₹)'],
-              ] as [keyof SalaryRules, string][]).map(([key, label]) => (
-                <div key={key}>
-                  <label className="mb-1 block text-[12px] font-medium text-slate-600">{label}</label>
-                  <input type="number" step="0.01" value={(rules[key] as number) ?? 0} onChange={(e) => setRuleField(key, Number(e.target.value))} className={inputCls} />
-                </div>
-              ))}
-            </div>
-
-            <div className="mt-4">
-              <label className="mb-1 block text-[12px] font-medium text-slate-600">Notes (printed on the payslip)</label>
-              <textarea value={rules.notes} onChange={(e) => setRuleField('notes', e.target.value)} rows={2} className={inputCls} />
-            </div>
-
-            <div className="mt-5 rounded-lg border border-cyan-200 bg-cyan-50 p-4">
-              <div className="mb-3 flex items-center justify-between gap-3">
-                <label className="text-[12px] font-medium text-slate-600">Preview split for CTC ₹ <input type="number" value={previewCtc} onChange={(e) => setPreviewCtc(e.target.value)} className="ml-1 w-40 rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-[13px] outline-none focus:ring-2 focus:ring-cyan-500" /></label>
-                {rulesPreview && (
-                  <div className="text-right">
-                    <p className="text-[11px] text-slate-500">Net Pay</p>
-                    <p className="text-[20px] font-bold text-emerald-700">{formatCurrency(rulesPreview.netPay)}</p>
-                  </div>
-                )}
-              </div>
-              {rulesPreview ? (
-                <div className="grid grid-cols-1 gap-4 text-[12px] md:grid-cols-2">
-                  <div>
-                    <p className="mb-1 font-medium text-emerald-700">Earnings</p>
-                    {rulesPreview.earnings.map((e) => (
-                      <div key={e.code} className="flex justify-between py-0.5"><span>{e.name}</span><span className="font-medium">{formatCurrency(e.amount)}</span></div>
-                    ))}
-                    <div className="mt-1 border-t border-emerald-200 pt-1 flex justify-between font-semibold"><span>Total Earnings</span><span>{formatCurrency(rulesPreview.grossEarnings)}</span></div>
-                  </div>
-                  <div>
-                    <p className="mb-1 font-medium text-red-700">Deductions</p>
-                    {rulesPreview.deductions.map((d) => (
-                      <div key={d.code} className="flex justify-between py-0.5"><span>{d.name}</span><span className="font-medium">{formatCurrency(d.amount)}</span></div>
-                    ))}
-                    <div className="mt-1 border-t border-red-200 pt-1 flex justify-between font-semibold"><span>Total Deductions</span><span>{formatCurrency(rulesPreview.totalDeductions)}</span></div>
-                  </div>
-                </div>
-              ) : (
-                <p className="text-[12px] text-slate-500">Enter a CTC amount to preview the split.</p>
-              )}
-            </div>
-
-            <div className="mt-4 flex items-center justify-end gap-3 border-t border-slate-100 pt-4">
-              <Button onClick={handleSaveRules} disabled={rulesSaving}><RefreshCw size={13} className={rulesSaving ? 'animate-spin mr-1.5' : 'mr-1.5'} /> {rulesSaving ? 'Saving…' : 'Save Calculation Settings'}</Button>
-            </div>
-          </>
-        ) : (
-          <p className="py-8 text-center text-[13px] text-slate-400">No calculation configuration found.</p>
         )}
       </div>
     </div>
