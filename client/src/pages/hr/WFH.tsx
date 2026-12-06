@@ -129,7 +129,7 @@ export default function HrWFHPage() {
                         <p className="font-medium text-slate-900">
                           {req.employeeName} ({req.employeeCode})
                           <span className="ml-2 rounded-full bg-cyan-50 px-2 py-0.5 text-[11px] font-medium text-cyan-700">
-                            {req.isHalfDay ? 'Half Day → 0.5 Comp-Off' : 'Full Day → 1.0 Comp-Off'}
+                            {req.isHalfDay ? 'Half Day' : 'Full Day'}
                           </span>
                         </p>
                         <p className="text-[13px] text-slate-500">{req.employeeEmail}</p>

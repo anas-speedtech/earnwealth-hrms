@@ -163,7 +163,7 @@ class WFHService {
         subject: `New WFH request (${isHalfDay ? 'Half Day' : 'Full Day'})`,
         details: [
           `Date: ${dayKey}`,
-          `Duration: ${isHalfDay ? 'Half Day (0.5 Comp-Off)' : 'Full Day (1.0 Comp-Off)'}`,
+          `Duration: ${isHalfDay ? 'Half Day' : 'Full Day'}`,
           `Reason: ${data.reason || '—'}`,
         ],
         reviewPath: '/hr/wfh',

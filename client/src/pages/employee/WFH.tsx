@@ -174,7 +174,7 @@ export default function EmployeeWFHPage() {
                       onChange={() => setFormData({ ...formData, isHalfDay: false })}
                       className="text-cyan-600"
                     />
-                    Full Day (1.0 Comp-Off)
+                    Full Day
                   </label>
                   <label className={`flex items-center gap-2 rounded-lg border px-3.5 py-2 text-[13px] cursor-pointer ${formData.isHalfDay ? 'border-cyan-500 bg-cyan-50/60 text-cyan-800 font-medium' : 'border-slate-200 text-slate-600'}`}>
                     <input
@@ -184,7 +184,7 @@ export default function EmployeeWFHPage() {
                       onChange={() => setFormData({ ...formData, isHalfDay: true })}
                       className="text-cyan-600"
                     />
-                    Half Day (0.5 Comp-Off)
+                    Half Day
                   </label>
                 </div>
               </div>
