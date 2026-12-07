@@ -12,7 +12,7 @@ function ensureWfhSchema(prismaClient) {
   wfhSchemaReady = (async () => {
     const rows = await prismaClient.$queryRawUnsafe(
       `SELECT COUNT(*) AS c FROM information_schema.COLUMNS
-       WHERE LOWER(TABLE_NAME) = LOWER('wfh_requests') AND LOWER(COLUMN_NAME) = LOWER('isHalfDay')`
+       WHERE TABLE_SCHEMA = DATABASE() AND LOWER(TABLE_NAME) = LOWER('wfh_requests') AND LOWER(COLUMN_NAME) = LOWER('isHalfDay')`
     );
     const exists = Number(rows?.[0]?.c ?? rows?.[0]?.['COUNT(*)'] ?? 0) > 0;
     if (!exists) {
@@ -303,10 +303,8 @@ class WFHService {
         `SELECT id, requestDate, isHalfDay, reason, status, reviewComment, reviewedAt, createdAt
          FROM wfh_requests WHERE employeeId = ?
          ORDER BY requestDate DESC
-         LIMIT ? OFFSET ?`,
-        profile.id,
-        PAGE_SIZE,
-        skip
+         LIMIT ${PAGE_SIZE} OFFSET ${skip}`,
+        profile.id
       ),
       prismaClient.$queryRawUnsafe(
         'SELECT CAST(COUNT(*) AS SIGNED) AS total FROM wfh_requests WHERE employeeId = ?',
@@ -390,10 +388,8 @@ class WFHService {
          LEFT JOIN users u ON u.id = e.userId
          ${whereClause}
          ORDER BY w.requestDate DESC
-         LIMIT ? OFFSET ?`,
-        ...params,
-        PAGE_SIZE,
-        skip
+         LIMIT ${PAGE_SIZE} OFFSET ${skip}`,
+        ...params
       ),
       prismaClient.$queryRawUnsafe(
         `SELECT CAST(COUNT(*) AS SIGNED) AS total FROM wfh_requests w ${whereClause}`,
