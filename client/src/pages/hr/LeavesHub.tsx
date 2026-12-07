@@ -4,10 +4,13 @@ import { CalendarX2 } from 'lucide-react';
 import DashboardShell from '../../components/layout/DashboardShell';
 import Header from '../../components/layout/Header';
 import { useAuth } from '../../contexts/AuthContext';
-import { leaveService, LeaveTile, LeaveTileRequest } from '../../services/leave.service';
+import { leaveService, LeaveBalanceItem, LeaveTile, LeaveTileRequest } from '../../services/leave.service';
 import StatusBadge from '../../components/shared/StatusBadge';
 import Spinner from '../../components/ui/Spinner';
 import EmptyState from '../../components/ui/EmptyState';
+import Modal from '../../components/ui/Modal';
+import Button from '../../components/ui/Button';
+import toast from 'react-hot-toast';
 
 const MONTHS = ['January','February','March','April','May','June','July','August','September','October','November','December'];
 
@@ -279,28 +282,88 @@ function AllRequestsPane() {
   );
 }
 
-// ---- Balances pane (reuse existing balances view) ----
+// ---- Balances pane (with mid-year / FY-end balance adjustment) ----
 function BalancesPane() {
   const [employeeId, setEmployeeId] = useState('');
-  const [balances, setBalances] = useState<unknown[]>([]);
+  const [balances, setBalances] = useState<LeaveBalanceItem[]>([]);
   const [employees, setEmployees] = useState<{ id: string; name: string }[]>([]);
   const [loading, setLoading] = useState(true);
+  const [adjustTarget, setAdjustTarget] = useState<LeaveBalanceItem | null>(null);
+  const [adjustOpening, setAdjustOpening] = useState('');
+  const [adjustUsed, setAdjustUsed] = useState('');
+  const [adjustReason, setAdjustReason] = useState('');
+  const [adjustSaving, setAdjustSaving] = useState(false);
 
   useEffect(() => {
-    import('../../services/organization.service').then(({ organizationService }) => {
-      organizationService.getEmployees({ page: 1 }).then((page) => {
-        const items = (page.data || []) as unknown as { id: string; firstName?: string; lastName?: string; name?: string }[];
-        setEmployees(items.map((e) => ({ id: e.id, name: (e.firstName && e.lastName ? `${e.firstName} ${e.lastName}` : e.name || 'Unknown') })));
-        setEmployeeId((cur) => cur || items[0]?.id || '');
-      }).catch(() => {});
+    import('../../services/organization.service').then(async ({ organizationService }) => {
+      try {
+        const first = await organizationService.getEmployees({ page: 1, status: 'ACTIVE' });
+        const all = [...(first.data || [])];
+        const pages = first.pagination?.pages || 1;
+        for (let p = 2; p <= pages; p += 1) {
+          const next = await organizationService.getEmployees({ page: p, status: 'ACTIVE' });
+          all.push(...(next.data || []));
+        }
+        setEmployees(all.map((e) => ({ id: e.id, name: `${e.firstName} ${e.lastName}`.trim() || e.employeeCode || 'Unknown' })));
+        setEmployeeId((cur) => cur || all[0]?.id || '');
+      } catch {
+        // ignore
+      }
     });
   }, []);
 
+  const refreshBalances = async (empId: string) => {
+    if (!empId) return;
+    setLoading(true);
+    try {
+      setBalances(await leaveService.getEmployeeBalances(empId));
+    } catch {
+      setBalances([]);
+    } finally {
+      setLoading(false);
+    }
+  };
+
   useEffect(() => {
     if (!employeeId) return;
-    leaveService.getEmployeeBalances(employeeId).then(setBalances).catch(() => setBalances([]));
-    setLoading(false);
+    void refreshBalances(employeeId);
   }, [employeeId]);
+
+  const openAdjustModal = (row: LeaveBalanceItem) => {
+    setAdjustTarget(row);
+    setAdjustOpening(String(Number(row.openingBalance || 0)));
+    setAdjustUsed(String(Number(row.usedBalance || 0)));
+    setAdjustReason('');
+  };
+
+  const handleSaveAdjustment = async () => {
+    if (!adjustTarget || !employeeId || adjustSaving) return;
+    const openingNum = Number(adjustOpening);
+    const usedNum = Number(adjustUsed);
+    if (!Number.isFinite(openingNum) || openingNum < 0 || !Number.isFinite(usedNum) || usedNum < 0) {
+      toast.error('Allocated and Used balances must be non-negative numbers.');
+      return;
+    }
+    setAdjustSaving(true);
+    try {
+      await leaveService.adjustBalance({
+        employeeId,
+        leaveTypeId: adjustTarget.leaveTypeId,
+        year: adjustTarget.year,
+        openingBalance: openingNum,
+        usedBalance: usedNum,
+        reason: adjustReason.trim() || undefined,
+      });
+      toast.success(`Updated ${adjustTarget.displayName || adjustTarget.name} balance.`);
+      setAdjustTarget(null);
+      await refreshBalances(employeeId);
+    } catch (err: unknown) {
+      const msg = (err as { response?: { data?: { error?: { message?: string } } } })?.response?.data?.error?.message || 'Could not update leave balance.';
+      toast.error(msg);
+    } finally {
+      setAdjustSaving(false);
+    }
+  };
 
   return (
     <div>
@@ -315,7 +378,7 @@ function BalancesPane() {
           <Spinner size="md" />
           Loading balances…
         </div>
-      ) : (balances as { displayName?: string; name?: string; availableBalance?: number | string; usedBalance?: number | string }[]).length === 0 ? (
+      ) : balances.length === 0 ? (
         <div className={CARD}>
           <EmptyState icon={<CalendarX2 size={20} />} title="No balances available" description="This employee has no leave balances recorded." />
         </div>
@@ -325,22 +388,105 @@ function BalancesPane() {
             <thead className="bg-slate-50/60 text-left">
               <tr>
                 <th className="px-4 py-2.5 text-[11px] font-semibold uppercase tracking-wide text-slate-400">Leave type</th>
+                <th className="px-4 py-2.5 text-right text-[11px] font-semibold uppercase tracking-wide text-slate-400">Allocated</th>
                 <th className="px-4 py-2.5 text-right text-[11px] font-semibold uppercase tracking-wide text-slate-400">Used</th>
                 <th className="px-4 py-2.5 text-right text-[11px] font-semibold uppercase tracking-wide text-slate-400">Available</th>
+                <th className="px-4 py-2.5 text-right text-[11px] font-semibold uppercase tracking-wide text-slate-400">Action</th>
               </tr>
             </thead>
             <tbody>
-              {(balances as { displayName?: string; name?: string; availableBalance?: number | string; usedBalance?: number | string }[]).map((b, i) => (
-                <tr key={i} className="border-t border-slate-100 transition hover:bg-slate-50/60">
+              {balances.map((b, i) => (
+                <tr key={b.leaveTypeId || i} className="border-t border-slate-100 transition hover:bg-slate-50/60">
                   <td className="px-4 py-3 text-slate-700">{b.displayName || b.name}</td>
+                  <td className="px-4 py-3 text-right text-slate-600">{Number(b.openingBalance || 0).toFixed(2)}</td>
                   <td className="px-4 py-3 text-right text-slate-600">{b.usedBalance}</td>
                   <td className="px-4 py-3 text-right font-semibold text-slate-900">{b.availableBalance}</td>
+                  <td className="px-4 py-3 text-right">
+                    <button
+                      type="button"
+                      onClick={() => openAdjustModal(b)}
+                      className="text-xs font-medium text-cyan-600 hover:text-cyan-700"
+                    >
+                      Adjust
+                    </button>
+                  </td>
                 </tr>
               ))}
             </tbody>
           </table>
         </div>
       )}
+
+      <Modal
+        isOpen={adjustTarget !== null}
+        onClose={() => setAdjustTarget(null)}
+        title={adjustTarget ? `Adjust Balance — ${adjustTarget.displayName || adjustTarget.name}` : 'Adjust Balance'}
+        footer={
+          <>
+            <Button variant="secondary" onClick={() => setAdjustTarget(null)} disabled={adjustSaving}>
+              Cancel
+            </Button>
+            <Button onClick={() => void handleSaveAdjustment()} disabled={adjustSaving}>
+              {adjustSaving ? 'Saving…' : 'Save Balance'}
+            </Button>
+          </>
+        }
+      >
+        {adjustTarget && (
+          <div className="space-y-4">
+            <p className="text-[12px] text-slate-500">
+              Record leaves already taken earlier this Financial Year or update the allocated quota so Available reflects the exact remaining balance.
+            </p>
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="mb-1 block text-[12px] font-medium text-slate-600">Allocated (Opening)</label>
+                <input
+                  type="number"
+                  step="0.5"
+                  min="0"
+                  value={adjustOpening}
+                  onChange={(e) => setAdjustOpening(e.target.value)}
+                  className="h-9 w-full rounded-lg border border-slate-200 px-3 text-[13px] text-slate-900 outline-none focus:border-cyan-500"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-[12px] font-medium text-slate-600">Already Used (FY)</label>
+                <input
+                  type="number"
+                  step="0.5"
+                  min="0"
+                  value={adjustUsed}
+                  onChange={(e) => setAdjustUsed(e.target.value)}
+                  className="h-9 w-full rounded-lg border border-slate-200 px-3 text-[13px] text-slate-900 outline-none focus:border-cyan-500"
+                />
+              </div>
+            </div>
+            <div className="rounded-lg bg-slate-50 border border-slate-200 px-3.5 py-2.5 flex items-center justify-between text-[13px]">
+              <span className="text-slate-600">Calculated Available</span>
+              <span className="font-bold text-slate-900">
+                {Math.max(
+                  0,
+                  (Number(adjustOpening) || 0) +
+                    Number(adjustTarget.accruedBalance || 0) -
+                    (Number(adjustUsed) || 0) -
+                    Number(adjustTarget.reservedBalance || 0)
+                ).toFixed(2)}{' '}
+                day(s)
+              </span>
+            </div>
+            <div>
+              <label className="mb-1 block text-[12px] font-medium text-slate-600">Reason (optional)</label>
+              <input
+                type="text"
+                value={adjustReason}
+                onChange={(e) => setAdjustReason(e.target.value)}
+                placeholder="e.g. FY 2026-27 remaining leave cutover"
+                className="h-9 w-full rounded-lg border border-slate-200 px-3 text-[13px] text-slate-900 outline-none focus:border-cyan-500"
+              />
+            </div>
+          </div>
+        )}
+      </Modal>
     </div>
   );
 }
