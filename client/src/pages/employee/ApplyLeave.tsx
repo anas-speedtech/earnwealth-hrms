@@ -151,7 +151,7 @@ export default function EmployeeApplyLeavePage() {
                   <option value="">Select leave type</option>
                   {visibleLeaveTypes.map((lt) => (
                     <option key={lt.id} value={lt.id}>
-                      {lt.displayName} ({lt.code}) — {lt.classification}
+                      {lt.displayName} ({lt.code})
                     </option>
                   ))}
                 </select>
