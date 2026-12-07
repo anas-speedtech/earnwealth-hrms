@@ -134,6 +134,7 @@ class LeaveService {
    * rather than being omitted, so the UI can render every type.
    */
   static async getBalances(prismaClient, employeeId, year) {
+    const empId = Number(employeeId);
     const rows = await prismaClient.$queryRawUnsafe(
       `SELECT lt.id AS leaveTypeId, lt.name, lt.displayName, lt.code,
               lt.classification, lt.isHalfDayAllowed, lt.isUnlimited, lt.appliesToBoardLevel,
@@ -152,11 +153,23 @@ class LeaveService {
          ON BINARY lb.leaveTypeId = BINARY lt.id AND lb.employeeId = ? AND lb.year = ?
        WHERE lt.isActive = 1
        ORDER BY lt.displayName ASC`,
-      employeeId,
-      employeeId,
+      empId,
+      empId,
       year
     );
-    return rows;
+    return (rows || []).map((r) => ({
+      ...r,
+      isHalfDayAllowed: Boolean(Number(r.isHalfDayAllowed)),
+      isUnlimited: Boolean(Number(r.isUnlimited)),
+      appliesToBoardLevel: Boolean(Number(r.appliesToBoardLevel)),
+      openingBalance: Number(r.openingBalance ?? 0),
+      accruedBalance: Number(r.accruedBalance ?? 0),
+      usedBalance: Number(r.usedBalance ?? 0),
+      reservedBalance: Number(r.reservedBalance ?? 0),
+      availableBalance: Number(r.availableBalance ?? 0),
+      hasBalance: Boolean(Number(r.hasBalance)),
+      configured: Boolean(Number(r.configured)),
+    }));
   }
 
   static async getMyBalances(reqUser, targetEmployeeId) {
@@ -741,7 +754,7 @@ class LeaveService {
     const prevRows = await prismaClient.$queryRawUnsafe(
       `SELECT lb.employeeId, lb.leaveTypeId, lb.availableBalance
        FROM leave_balances lb
-       JOIN leave_types lt ON lt.id = lb.leaveTypeId
+       JOIN leave_types lt ON BINARY lt.id = BINARY lb.leaveTypeId
        WHERE lb.year = ? AND lb.availableBalance > 0 AND lt.isActive = 1 AND lt.classification = 'PAID'`,
       fy
     );
