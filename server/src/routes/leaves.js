@@ -275,6 +275,16 @@ router.post('/leaves/employee/:employeeId/initialize', authenticate, authorize(R
   }
 });
 
+// Adjust an employee's leave balance (e.g., mid-year / FY-end cutover)
+router.put('/leaves/balances/adjust', authenticate, authorize(Role.SUPER_ADMIN, Role.HR_ADMIN), async (req, res, next) => {
+  try {
+    const result = await LeaveService.adjustBalance(req.user, req.body || {});
+    res.json(result);
+  } catch (err) {
+    next(err);
+  }
+});
+
 // Populate the year's balances for every active employee at once — the
 // organisation-wide "configure the system" action.
 router.post('/leaves/populate-yearly', authenticate, authorize(Role.SUPER_ADMIN, Role.HR_ADMIN), async (req, res, next) => {

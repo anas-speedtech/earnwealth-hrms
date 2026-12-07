@@ -52,6 +52,7 @@ export interface LeaveBalanceItem {
   usedBalance: number;
   reservedBalance: number;
   availableBalance: number;
+  year?: number;
   // Set by the balances endpoint: 1 when the employee has a leave_balances
   // row for this type (in the current year / any year). Used by the
   // Apply Leave screen to offer only the types configured for this
@@ -245,6 +246,18 @@ export const leaveService = {
   // Initialize balances for an employee
   async initializeBalances(employeeId: string): Promise<Record<string, unknown>> {
     const { data } = await api.post(`/leaves/employee/${employeeId}/initialize`);
+    return data;
+  },
+
+  async adjustBalance(payload: {
+    employeeId: string;
+    leaveTypeId: string;
+    year?: number;
+    openingBalance?: number;
+    usedBalance?: number;
+    reason?: string;
+  }): Promise<{ employeeId: string; leaveTypeId: string; year: number; openingBalance: number; usedBalance: number; availableBalance: number }> {
+    const { data } = await api.put('/leaves/balances/adjust', payload);
     return data;
   },
 

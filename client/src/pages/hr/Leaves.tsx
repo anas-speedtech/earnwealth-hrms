@@ -12,6 +12,7 @@ import StatusBadge, { StatusBadgeTone } from '../../components/shared/StatusBadg
 import Button from '../../components/ui/Button';
 import Spinner from '../../components/ui/Spinner';
 import EmptyState from '../../components/ui/EmptyState';
+import Modal from '../../components/ui/Modal';
 import toast from 'react-hot-toast';
 
 type LeavesTab = 'leave-requests' | 'balances' | 'wfh' | 'comp-off';
@@ -39,6 +40,11 @@ export default function HrLeavesPage() {
   const [employees, setEmployees] = useState<{ id: string; name: string }[]>([]);
   const [selectedEmployeeId, setSelectedEmployeeId] = useState('');
   const [balancesLoading, setBalancesLoading] = useState(false);
+  const [adjustTarget, setAdjustTarget] = useState<LeaveBalanceItem | null>(null);
+  const [adjustOpening, setAdjustOpening] = useState('');
+  const [adjustUsed, setAdjustUsed] = useState('');
+  const [adjustReason, setAdjustReason] = useState('');
+  const [adjustSaving, setAdjustSaving] = useState(false);
 
   type WfhRow = WFHRequest & { employeeName?: string; startDate?: string; endDate?: string };
   const [wfhRequests, setWfhRequests] = useState<WfhRow[]>([]);
@@ -203,6 +209,42 @@ export default function HrLeavesPage() {
     ? `${user.profile.firstName} ${user.profile.lastName}`
     : user?.email || 'HR Admin';
 
+  const openAdjustModal = (row: LeaveBalanceItem) => {
+    setAdjustTarget(row);
+    setAdjustOpening(String(Number(row.openingBalance || 0)));
+    setAdjustUsed(String(Number(row.usedBalance || 0)));
+    setAdjustReason('');
+  };
+
+  const handleSaveAdjustment = async () => {
+    if (!adjustTarget || !selectedEmployeeId || adjustSaving) return;
+    const openingNum = Number(adjustOpening);
+    const usedNum = Number(adjustUsed);
+    if (!Number.isFinite(openingNum) || openingNum < 0 || !Number.isFinite(usedNum) || usedNum < 0) {
+      toast.error('Allocated and Used balances must be non-negative numbers.');
+      return;
+    }
+    setAdjustSaving(true);
+    try {
+      await leaveService.adjustBalance({
+        employeeId: selectedEmployeeId,
+        leaveTypeId: adjustTarget.leaveTypeId,
+        year: adjustTarget.year,
+        openingBalance: openingNum,
+        usedBalance: usedNum,
+        reason: adjustReason.trim() || undefined,
+      });
+      toast.success(`Updated ${adjustTarget.displayName || adjustTarget.name} balance.`);
+      setAdjustTarget(null);
+      await loadBalances(selectedEmployeeId);
+    } catch (err: unknown) {
+      const msg = (err as { response?: { data?: { error?: { message?: string } } } })?.response?.data?.error?.message || 'Could not update leave balance.';
+      toast.error(msg);
+    } finally {
+      setAdjustSaving(false);
+    }
+  };
+
   return (
     <DashboardShell
       role="HR_ADMIN"
@@ -325,6 +367,7 @@ export default function HrLeavesPage() {
                         <th className="px-4 py-2.5 text-right text-[11px] font-semibold uppercase tracking-wide text-slate-400">Allocated</th>
                         <th className="px-4 py-2.5 text-right text-[11px] font-semibold uppercase tracking-wide text-slate-400">Used</th>
                         <th className="px-4 py-2.5 text-right text-[11px] font-semibold uppercase tracking-wide text-slate-400">Remaining</th>
+                        <th className="px-4 py-2.5 text-right text-[11px] font-semibold uppercase tracking-wide text-slate-400">Action</th>
                       </tr>
                     </thead>
                     <tbody>
@@ -334,6 +377,15 @@ export default function HrLeavesPage() {
                           <td className="px-4 py-3 text-right text-slate-600">{Number(row.openingBalance || 0).toFixed(2)}</td>
                           <td className="px-4 py-3 text-right text-slate-600">{row.usedBalance}</td>
                           <td className="px-4 py-3 text-right font-semibold text-slate-900">{row.availableBalance}</td>
+                          <td className="px-4 py-3 text-right">
+                            <button
+                              type="button"
+                              onClick={() => openAdjustModal(row)}
+                              className="text-xs font-medium text-cyan-600 hover:text-cyan-700"
+                            >
+                              Adjust
+                            </button>
+                          </td>
                         </tr>
                       ))}
                       <tr className="border-t border-slate-200 bg-slate-50 font-semibold">
@@ -341,6 +393,7 @@ export default function HrLeavesPage() {
                         <td className="px-4 py-3 text-right text-slate-900">{totals.totalAllocated.toFixed(2)}</td>
                         <td className="px-4 py-3 text-right text-slate-900">{totals.totalUsed.toFixed(2)}</td>
                         <td className="px-4 py-3 text-right text-slate-900">{totals.totalRemaining.toFixed(2)}</td>
+                        <td className="px-4 py-3" />
                       </tr>
                     </tbody>
                   </table>
@@ -485,6 +538,78 @@ export default function HrLeavesPage() {
           </section>
         )}
       </div>
+
+      {/* Adjust Leave Balance modal (FY mid-year / year-end cutover) */}
+      <Modal
+        isOpen={adjustTarget !== null}
+        onClose={() => setAdjustTarget(null)}
+        title={adjustTarget ? `Adjust Balance — ${adjustTarget.displayName || adjustTarget.name}` : 'Adjust Balance'}
+        footer={
+          <>
+            <Button variant="secondary" onClick={() => setAdjustTarget(null)} disabled={adjustSaving}>
+              Cancel
+            </Button>
+            <Button onClick={() => void handleSaveAdjustment()} disabled={adjustSaving}>
+              {adjustSaving ? 'Saving…' : 'Save Balance'}
+            </Button>
+          </>
+        }
+      >
+        {adjustTarget && (
+          <div className="space-y-4">
+            <p className="text-[12px] text-slate-500">
+              Record leaves already taken earlier this Financial Year or update the allocated quota so Remaining reflects the exact balance.
+            </p>
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="mb-1 block text-[12px] font-medium text-slate-600">Allocated (Opening)</label>
+                <input
+                  type="number"
+                  step="0.5"
+                  min="0"
+                  value={adjustOpening}
+                  onChange={(e) => setAdjustOpening(e.target.value)}
+                  className="h-9 w-full rounded-lg border border-slate-200 px-3 text-[13px] text-slate-900 outline-none focus:border-cyan-500"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-[12px] font-medium text-slate-600">Already Used (FY)</label>
+                <input
+                  type="number"
+                  step="0.5"
+                  min="0"
+                  value={adjustUsed}
+                  onChange={(e) => setAdjustUsed(e.target.value)}
+                  className="h-9 w-full rounded-lg border border-slate-200 px-3 text-[13px] text-slate-900 outline-none focus:border-cyan-500"
+                />
+              </div>
+            </div>
+            <div className="rounded-lg bg-slate-50 border border-slate-200 px-3.5 py-2.5 flex items-center justify-between text-[13px]">
+              <span className="text-slate-600">Calculated Remaining</span>
+              <span className="font-bold text-slate-900">
+                {Math.max(
+                  0,
+                  (Number(adjustOpening) || 0) +
+                    Number(adjustTarget.accruedBalance || 0) -
+                    (Number(adjustUsed) || 0) -
+                    Number(adjustTarget.reservedBalance || 0)
+                ).toFixed(2)}{' '}
+                day(s)
+              </span>
+            </div>
+            <div>
+              <label className="mb-1 block text-[12px] font-medium text-slate-600">Reason (optional)</label>
+              <input
+                type="text"
+                value={adjustReason}
+                onChange={(e) => setAdjustReason(e.target.value)}
+                placeholder="e.g. FY 2026-27 remaining leave cutover"
+                className="h-9 w-full rounded-lg border border-slate-200 px-3 text-[13px] text-slate-900 outline-none focus:border-cyan-500"
+              />
+            </div>
+          </div>
+        )}
+      </Modal>
     </DashboardShell>
   );
 }

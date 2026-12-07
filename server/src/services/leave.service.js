@@ -1078,6 +1078,102 @@ class LeaveService {
   static async rejectRequest(reqUser, id, comment) {
     return LeaveService.reviewLeave(reqUser, id, { decision: 'REJECT', note: comment });
   }
+
+  /**
+   * Adjust an employee's leave balance for mid-year / FY-end cutover so HR can
+   * record leaves already taken earlier in the financial year and set the
+   * exact remaining balance.
+   */
+  static async adjustBalance(reqUser, { employeeId, leaveTypeId, year, openingBalance, usedBalance, reason }) {
+    if (![Role.SUPER_ADMIN, Role.HR_ADMIN].includes(reqUser.role)) {
+      throw new AppError(AppErrorCodes.FORBIDDEN, 'Only HR Admin or Super Admin can adjust leave balances.', 403);
+    }
+    if (!employeeId || !leaveTypeId) {
+      throw new AppError(AppErrorCodes.INVALID_INPUT, 'Employee and leave type are required.', 400);
+    }
+
+    const prismaClient = getPrisma();
+    const empId = await resolveEmployeeId(prismaClient, reqUser, employeeId);
+    const yr = Number(year) || new Date().getFullYear();
+
+    const rows = await prismaClient.$queryRawUnsafe(
+      `SELECT id, openingBalance, accruedBalance, usedBalance, reservedBalance, availableBalance
+       FROM leave_balances
+       WHERE employeeId = ? AND leaveTypeId = ? AND year = ?
+       LIMIT 1`,
+      empId,
+      String(leaveTypeId),
+      yr
+    );
+
+    const existing = rows && rows.length ? rows[0] : null;
+    const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
+    const newOpening = openingBalance !== undefined
+      ? Math.max(0, round2(openingBalance))
+      : round2(existing?.openingBalance ?? 0);
+    const newUsed = usedBalance !== undefined
+      ? Math.max(0, round2(usedBalance))
+      : round2(existing?.usedBalance ?? 0);
+    const accrued = round2(existing?.accruedBalance ?? 0);
+    const reserved = round2(existing?.reservedBalance ?? 0);
+    const newAvailable = Math.max(0, round2(newOpening + accrued - newUsed - reserved));
+
+    if (existing) {
+      await prismaClient.$executeRawUnsafe(
+        `UPDATE leave_balances
+         SET openingBalance = ?, usedBalance = ?, availableBalance = ?, updatedAt = NOW()
+         WHERE id = ?`,
+        newOpening,
+        newUsed,
+        newAvailable,
+        existing.id
+      );
+    } else {
+      await prismaClient.$executeRawUnsafe(
+        `INSERT INTO leave_balances
+           (id, employeeId, leaveTypeId, openingBalance, accruedBalance, usedBalance, reservedBalance, availableBalance, year, lastAccruedAt, createdAt, updatedAt)
+         VALUES (?, ?, ?, ?, 0.00, ?, 0.00, ?, ?, NOW(), NOW(), NOW())`,
+        require('crypto').randomUUID(),
+        empId,
+        String(leaveTypeId),
+        newOpening,
+        newUsed,
+        newAvailable,
+        yr
+      );
+    }
+
+    try {
+      await prismaClient.auditLog.create({
+        data: {
+          actorId: String(reqUser.id),
+          actorRole: reqUser.role,
+          action: 'ADJUST_LEAVE_BALANCE',
+          entityType: 'LeaveBalance',
+          entityId: `${empId}:${leaveTypeId}:${yr}`,
+          metadata: JSON.stringify({
+            employeeId: empId,
+            leaveTypeId,
+            year: yr,
+            previous: existing ? { openingBalance: existing.openingBalance, usedBalance: existing.usedBalance, availableBalance: existing.availableBalance } : null,
+            next: { openingBalance: newOpening, usedBalance: newUsed, availableBalance: newAvailable },
+            reason: reason || null,
+          }),
+        },
+      });
+    } catch { /* audit_logs table is optional */ }
+
+    logger.info('Leave balance adjusted', { employeeId: empId, leaveTypeId, year: yr, newOpening, newUsed, newAvailable, by: reqUser.id });
+
+    return {
+      employeeId: String(empId),
+      leaveTypeId: String(leaveTypeId),
+      year: yr,
+      openingBalance: newOpening,
+      usedBalance: newUsed,
+      availableBalance: newAvailable,
+    };
+  }
 }
 
 module.exports = { LeaveService, resolveEmployeeId };
