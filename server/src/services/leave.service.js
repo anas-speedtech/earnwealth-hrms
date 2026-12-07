@@ -145,11 +145,11 @@ class LeaveService {
               CASE WHEN lb.id IS NOT NULL THEN 1 ELSE 0 END AS hasBalance,
               EXISTS(
                 SELECT 1 FROM leave_balances lb_any
-                WHERE lb_any.employeeId = ? AND lb_any.leaveTypeId = lt.id
+                WHERE lb_any.employeeId = ? AND BINARY lb_any.leaveTypeId = BINARY lt.id
               ) AS configured
        FROM leave_types lt
        LEFT JOIN leave_balances lb
-         ON lb.leaveTypeId = lt.id AND lb.employeeId = ? AND lb.year = ?
+         ON BINARY lb.leaveTypeId = BINARY lt.id AND lb.employeeId = ? AND lb.year = ?
        WHERE lt.isActive = 1
        ORDER BY lt.displayName ASC`,
       employeeId,
@@ -211,7 +211,7 @@ class LeaveService {
                 l.approverId, l.approverNote, l.createdAt, l.updatedAt
          FROM leaves l
          LEFT JOIN employees e ON e.id = l.employeeId
-         LEFT JOIN leave_types lt ON lt.name = l.type
+         LEFT JOIN leave_types lt ON BINARY lt.name = BINARY l.type
          ${where}
          ORDER BY l.createdAt DESC
          LIMIT ${PAGE_SIZE} OFFSET ${offset}`,
@@ -333,7 +333,7 @@ class LeaveService {
               l.approverId, l.approverNote, l.createdAt, l.updatedAt
        FROM leaves l
        LEFT JOIN employees e ON e.id = l.employeeId
-       LEFT JOIN leave_types lt ON lt.name = l.type
+       LEFT JOIN leave_types lt ON BINARY lt.name = BINARY l.type
         WHERE l.id = ?
        LIMIT 1`,
       id
