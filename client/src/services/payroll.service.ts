@@ -100,6 +100,14 @@ export interface PayrollRecordItem {
   paidAt: string | null;
   createdAt: string;
   components: PayrollComponentItem[];
+  attendanceSummary?: {
+    workingDays: number;
+    presentDays: number;
+    paidLeaveDays: number;
+    lopDays: number;
+    halfDays: number;
+    prorationFactor: number;
+  } | null;
 }
 
 export interface PaginatedPayrollRecords {

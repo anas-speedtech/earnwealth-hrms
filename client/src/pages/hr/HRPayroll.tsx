@@ -419,6 +419,7 @@ export default function HRPayrollPage() {
         employeeIds: activeEmployees.map((e) => e.id),
         month: payrollMonth,
         year: payrollYear,
+        applyAttendanceProration: true,
       });
       if (meta.createdCount > 0 && meta.skippedCount > 0) {
         toast.success(`Created ${meta.createdCount} payroll record(s). Skipped ${meta.skippedCount} (already exists or no salary structure).`);
@@ -1600,6 +1601,8 @@ export default function HRPayrollPage() {
                         <tr>
                           <th className="px-3 py-3 text-left text-[11px] font-medium text-slate-500 uppercase">Employee</th>
                           <th className="px-3 py-3 text-left text-[11px] font-medium text-slate-500 uppercase">Status</th>
+                          <th className="px-3 py-3 text-right text-[11px] font-medium text-slate-500 uppercase">Work Days</th>
+                          <th className="px-3 py-3 text-right text-[11px] font-medium text-slate-500 uppercase">LWP</th>
                           <th className="px-3 py-3 text-right text-[11px] font-medium text-slate-500 uppercase">Earnings</th>
                           <th className="px-3 py-3 text-right text-[11px] font-medium text-slate-500 uppercase">Deductions</th>
                           <th className="px-3 py-3 text-right text-[11px] font-medium text-slate-500 uppercase">Net Pay</th>
@@ -1640,6 +1643,20 @@ export default function HRPayrollPage() {
                                     </span>
                                   )}
                                 </div>
+                              </td>
+                              <td className="px-3 py-3 text-[13px] text-slate-700 text-right tabular-nums">
+                                {record.attendanceSummary ? (
+                                  <span title={`Present: ${record.attendanceSummary.presentDays}, Paid Leave: ${record.attendanceSummary.paidLeaveDays}`}>
+                                    {record.attendanceSummary.presentDays + record.attendanceSummary.paidLeaveDays}/{record.attendanceSummary.workingDays}
+                                  </span>
+                                ) : '—'}
+                              </td>
+                              <td className="px-3 py-3 text-[13px] text-right tabular-nums">
+                                {record.attendanceSummary ? (
+                                  <span className={record.attendanceSummary.lopDays > 0 ? 'font-semibold text-red-600' : 'text-slate-500'}>
+                                    {record.attendanceSummary.lopDays}
+                                  </span>
+                                ) : '—'}
                               </td>
                               <td className="px-3 py-3 text-[13px] text-emerald-700 text-right font-medium">{formatCurrency(earnings)}</td>
                               <td className="px-3 py-3 text-[13px] text-red-700 text-right font-medium">{formatCurrency(deductions)}</td>

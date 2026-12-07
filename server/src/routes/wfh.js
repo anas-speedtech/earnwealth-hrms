@@ -10,6 +10,7 @@ const router = express.Router();
 
 const createWfhSchema = z.object({
   requestDate: z.string().min(1),
+  endDate: z.string().optional(),
   reason: z.string().min(1),
   isHalfDay: z.boolean().optional().default(false),
 });

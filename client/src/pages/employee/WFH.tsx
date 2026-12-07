@@ -20,7 +20,7 @@ export default function EmployeeWFHPage() {
   const [requests, setRequests] = useState<WFHRequest[]>([]);
   const [loading, setLoading] = useState(true);
   const [showForm, setShowForm] = useState(false);
-  const [formData, setFormData] = useState({ requestDate: '', reason: '', isHalfDay: false });
+  const [formData, setFormData] = useState({ requestDate: '', endDate: '', reason: '', isHalfDay: false });
   const [submitting, setSubmitting] = useState(false);
   const [holidays, setHolidays] = useState<Holiday[]>([]);
   const [compOffAvailable, setCompOffAvailable] = useState<number | null>(null);
@@ -49,18 +49,45 @@ export default function EmployeeWFHPage() {
     compoffService.getMyBalance().then((b) => setCompOffAvailable(b.available)).catch(() => {});
   }, []);
 
-  // What day-class is the picked WFH date: a working day, a calendar
-  // weekend, and/or a company holiday. Weekend + holiday work earns comp-off.
+  const effectiveEndDate = formData.endDate || formData.requestDate;
+  const isSingleDay = Boolean(formData.requestDate && (!effectiveEndDate || effectiveEndDate === formData.requestDate));
+
+  const numberOfDays = useMemo(() => {
+    if (!formData.requestDate) return 0;
+    const end = effectiveEndDate || formData.requestDate;
+    if (end < formData.requestDate) return 0;
+    const startMs = new Date(`${formData.requestDate}T00:00:00Z`).getTime();
+    const endMs = new Date(`${end}T00:00:00Z`).getTime();
+    const days = Math.round((endMs - startMs) / (24 * 3600 * 1000)) + 1;
+    if (days === 1 && formData.isHalfDay) return 0.5;
+    return days;
+  }, [formData.requestDate, effectiveEndDate, formData.isHalfDay]);
+
+  // What day-class is the picked WFH range: whether any day is a weekend or holiday.
   const dayInfo = useMemo(() => {
     if (!formData.requestDate) return null;
-    const d = new Date(formData.requestDate + 'T00:00:00');
-    const dow = d.getDay(); // 0=Sun, 6=Sat
-    const holiday = holidays.find((h) => h.date.slice(0, 10) === formData.requestDate);
+    const end = effectiveEndDate || formData.requestDate;
+    if (end < formData.requestDate) return null;
+    let hasWeekend = false;
+    let firstHoliday: Holiday | undefined;
+    const cur = new Date(`${formData.requestDate}T00:00:00Z`);
+    const endDt = new Date(`${end}T00:00:00Z`);
+    let guard = 0;
+    while (cur <= endDt && guard < 32) {
+      const key = cur.toISOString().slice(0, 10);
+      const dow = cur.getUTCDay();
+      if (dow === 0 || dow === 6) hasWeekend = true;
+      if (!firstHoliday) {
+        firstHoliday = holidays.find((h) => h.date.slice(0, 10) === key);
+      }
+      cur.setUTCDate(cur.getUTCDate() + 1);
+      guard += 1;
+    }
     return {
-      isWeekend: dow === 0 || dow === 6,
-      holiday,
+      isWeekend: hasWeekend,
+      holiday: firstHoliday,
     };
-  }, [formData.requestDate, holidays]);
+  }, [formData.requestDate, effectiveEndDate, holidays]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -68,20 +95,31 @@ export default function EmployeeWFHPage() {
       toast.error('Please fill in all fields.');
       return;
     }
+    const end = effectiveEndDate || formData.requestDate;
     if (formData.requestDate < todayKey) {
       toast.error('WFH can only be applied for today or future dates (past days are not allowed).');
       return;
     }
-    if (formData.requestDate > maxSelectable) {
+    if (end < formData.requestDate) {
+      toast.error('To Date cannot be before From Date.');
+      return;
+    }
+    if (end > maxSelectable) {
       toast.error('WFH can be requested up to 3 months in advance only.');
       return;
     }
 
     setSubmitting(true);
     try {
-      await wfhService.create(formData.requestDate, formData.reason, formData.isHalfDay);
-      toast.success('WFH request submitted! Manager and HR Admin have been notified.');
-      setFormData({ requestDate: '', reason: '', isHalfDay: false });
+      const res = await wfhService.create(
+        formData.requestDate,
+        formData.reason,
+        isSingleDay ? formData.isHalfDay : false,
+        end
+      );
+      const count = res?.createdCount ?? 1;
+      toast.success(`WFH request submitted for ${count} day(s)! Manager and HR Admin have been notified.`);
+      setFormData({ requestDate: '', endDate: '', reason: '', isHalfDay: false });
       setShowForm(false);
       fetchRequests();
     } catch (err: unknown) {
@@ -147,45 +185,85 @@ export default function EmployeeWFHPage() {
           <div className="bg-white rounded-xl border border-slate-200 p-6 mb-8">
             <h3 className="text-[15px] font-semibold text-slate-900 mb-4">New WFH Request</h3>
             <form onSubmit={handleSubmit}>
-              <div className="mb-4">
-                <label className="block text-[12px] font-medium text-slate-600 mb-1.5">Request Date</label>
-                <input
-                  type="date"
-                  value={formData.requestDate}
-                  onChange={(e) => setFormData({ ...formData, requestDate: e.target.value })}
-                  min={todayKey}
-                  max={maxSelectable}
-                  className="w-full px-3 py-2 border border-slate-300 rounded-lg text-[13px] focus:outline-none focus:ring-2 focus:ring-cyan-500"
-                  required
-                />
-                <p className="mt-1 text-[11px] text-slate-400">
-                  Open for today and future dates (up to 3 months ahead). Past days are not allowed.
-                </p>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 mb-4">
+                <div>
+                  <label className="block text-[12px] font-medium text-slate-600 mb-1.5">From Date</label>
+                  <input
+                    type="date"
+                    value={formData.requestDate}
+                    onChange={(e) => {
+                      const nextFrom = e.target.value;
+                      setFormData((prev) => ({
+                        ...prev,
+                        requestDate: nextFrom,
+                        endDate: !prev.endDate || prev.endDate < nextFrom ? nextFrom : prev.endDate,
+                        isHalfDay: nextFrom && prev.endDate && prev.endDate !== nextFrom ? false : prev.isHalfDay,
+                      }));
+                    }}
+                    min={todayKey}
+                    max={maxSelectable}
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-[13px] focus:outline-none focus:ring-2 focus:ring-cyan-500"
+                    required
+                  />
+                </div>
+                <div>
+                  <label className="block text-[12px] font-medium text-slate-600 mb-1.5">To Date</label>
+                  <input
+                    type="date"
+                    value={formData.endDate || formData.requestDate}
+                    onChange={(e) => {
+                      const nextTo = e.target.value;
+                      setFormData((prev) => ({
+                        ...prev,
+                        endDate: nextTo,
+                        isHalfDay: prev.requestDate && nextTo !== prev.requestDate ? false : prev.isHalfDay,
+                      }));
+                    }}
+                    min={formData.requestDate || todayKey}
+                    max={maxSelectable}
+                    className="w-full px-3 py-2 border border-slate-300 rounded-lg text-[13px] focus:outline-none focus:ring-2 focus:ring-cyan-500"
+                    required
+                  />
+                </div>
+                <div>
+                  <label className="block text-[12px] font-medium text-slate-600 mb-1.5">Number of Days</label>
+                  <input
+                    type="text"
+                    readOnly
+                    value={numberOfDays > 0 ? `${numberOfDays} ${numberOfDays === 1 ? 'day' : 'days'}` : '—'}
+                    className="w-full px-3 py-2 border border-slate-200 bg-slate-50 rounded-lg text-[13px] font-semibold text-slate-800 focus:outline-none"
+                  />
+                </div>
               </div>
+              <p className="-mt-2 mb-4 text-[11px] text-slate-400">
+                Open for today and future dates (up to 3 months ahead). Past days are not allowed.
+              </p>
 
               <div className="mb-4">
                 <label className="block text-[12px] font-medium text-slate-600 mb-1.5">Duration</label>
                 <div className="flex flex-wrap gap-3">
-                  <label className={`flex items-center gap-2 rounded-lg border px-3.5 py-2 text-[13px] cursor-pointer ${!formData.isHalfDay ? 'border-cyan-500 bg-cyan-50/60 text-cyan-800 font-medium' : 'border-slate-200 text-slate-600'}`}>
+                  <label className={`flex items-center gap-2 rounded-lg border px-3.5 py-2 text-[13px] cursor-pointer ${!formData.isHalfDay || !isSingleDay ? 'border-cyan-500 bg-cyan-50/60 text-cyan-800 font-medium' : 'border-slate-200 text-slate-600'}`}>
                     <input
                       type="radio"
                       name="wfhDuration"
-                      checked={!formData.isHalfDay}
+                      checked={!formData.isHalfDay || !isSingleDay}
                       onChange={() => setFormData({ ...formData, isHalfDay: false })}
                       className="text-cyan-600"
                     />
                     Full Day
                   </label>
-                  <label className={`flex items-center gap-2 rounded-lg border px-3.5 py-2 text-[13px] cursor-pointer ${formData.isHalfDay ? 'border-cyan-500 bg-cyan-50/60 text-cyan-800 font-medium' : 'border-slate-200 text-slate-600'}`}>
-                    <input
-                      type="radio"
-                      name="wfhDuration"
-                      checked={formData.isHalfDay}
-                      onChange={() => setFormData({ ...formData, isHalfDay: true })}
-                      className="text-cyan-600"
-                    />
-                    Half Day
-                  </label>
+                  {isSingleDay && (
+                    <label className={`flex items-center gap-2 rounded-lg border px-3.5 py-2 text-[13px] cursor-pointer ${formData.isHalfDay ? 'border-cyan-500 bg-cyan-50/60 text-cyan-800 font-medium' : 'border-slate-200 text-slate-600'}`}>
+                      <input
+                        type="radio"
+                        name="wfhDuration"
+                        checked={formData.isHalfDay}
+                        onChange={() => setFormData({ ...formData, isHalfDay: true })}
+                        className="text-cyan-600"
+                      />
+                      Half Day
+                    </label>
+                  )}
                 </div>
               </div>
 

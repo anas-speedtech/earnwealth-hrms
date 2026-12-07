@@ -77,9 +77,17 @@ class WFHService {
     await ensureWfhSchema(prismaClient);
     const profile = await this.resolveEmployee(reqUser);
 
-    const requestDate = new Date(data.requestDate + 'T00:00:00+05:30'); // parse in IST
-    if (Number.isNaN(requestDate.getTime())) {
-      throw new AppError(AppErrorCodes.INVALID_INPUT, 'A valid WFH date is required.', 400);
+    const startDate = new Date(data.requestDate + 'T00:00:00+05:30'); // parse in IST
+    if (Number.isNaN(startDate.getTime())) {
+      throw new AppError(AppErrorCodes.INVALID_INPUT, 'A valid WFH start date is required.', 400);
+    }
+    const endDateStr = data.endDate && String(data.endDate).trim() ? String(data.endDate).trim() : data.requestDate;
+    const endDate = new Date(endDateStr + 'T00:00:00+05:30');
+    if (Number.isNaN(endDate.getTime())) {
+      throw new AppError(AppErrorCodes.INVALID_INPUT, 'A valid WFH end date is required.', 400);
+    }
+    if (endDate < startDate) {
+      throw new AppError(AppErrorCodes.INVALID_INPUT, 'To Date cannot be before From Date.', 400);
     }
 
     // Validate: WFH is open for TODAY and FUTURE dates (past days blocked),
@@ -88,7 +96,7 @@ class WFHService {
     const todayKey = istNow.toISOString().slice(0, 10);
     const todayStart = new Date(todayKey + 'T00:00:00+05:30');
 
-    if (requestDate < todayStart) {
+    if (startDate < todayStart) {
       throw new AppError(
         AppErrorCodes.INVALID_INPUT,
         'WFH can only be requested for today or a future date (past days are not allowed).',
@@ -96,14 +104,9 @@ class WFHService {
       );
     }
 
-    // Day key for the requested date (IST). Weekly offs and holidays are
-    // allowed for WFH requests (and earn Comp-Off once approved).
-    const dayKey = istDayKey(requestDate);
-
-    // ...and at most 3 months in advance.
     const maxAllowed = new Date(todayStart);
     maxAllowed.setMonth(maxAllowed.getMonth() + 3);
-    if (requestDate > maxAllowed) {
+    if (endDate > maxAllowed) {
       throw new AppError(
         AppErrorCodes.INVALID_INPUT,
         'WFH can be requested up to 3 months in advance only.',
@@ -111,34 +114,63 @@ class WFHService {
       );
     }
 
-    // Check for existing active request for the same date
-    const existing = await prismaClient.$queryRawUnsafe(
-      `SELECT id FROM wfh_requests
-       WHERE employeeId = ? AND requestDate = ? AND status IN ('PENDING', 'APPROVED')
-       LIMIT 1`,
-      profile.id,
-      requestDate
-    );
-    if (existing.length) {
-      throw new AppError(AppErrorCodes.CONFLICT, 'A WFH request already exists for this date.', 409);
+    const startKey = istDayKey(startDate);
+    const endKey = istDayKey(endDate);
+    const dates = [];
+    const cursor = new Date(`${startKey}T00:00:00Z`);
+    const endUtc = new Date(`${endKey}T00:00:00Z`);
+    while (cursor <= endUtc) {
+      dates.push(cursor.toISOString().slice(0, 10));
+      cursor.setUTCDate(cursor.getUTCDate() + 1);
+      if (dates.length > 31) {
+        throw new AppError(AppErrorCodes.INVALID_INPUT, 'A single WFH request cannot exceed 31 days.', 400);
+      }
     }
 
-    const isHalfDay = Boolean(data.isHalfDay);
+    const isHalfDay = dates.length === 1 ? Boolean(data.isHalfDay) : false;
+    const createdRows = [];
+    const skippedDates = [];
 
-    await prismaClient.$executeRawUnsafe(
-      `INSERT INTO wfh_requests (employeeId, requestDate, isHalfDay, reason, status, createdAt, updatedAt)
-       VALUES (?, ?, ?, ?, 'PENDING', NOW(3), NOW(3))`,
-      profile.id,
-      requestDate,
-      isHalfDay ? 1 : 0,
-      data.reason
-    );
+    for (const dKey of dates) {
+      const dObj = new Date(`${dKey}T00:00:00+05:30`);
+      const existing = await prismaClient.$queryRawUnsafe(
+        `SELECT id FROM wfh_requests
+         WHERE employeeId = ? AND requestDate = ? AND status IN ('PENDING', 'APPROVED')
+         LIMIT 1`,
+        profile.id,
+        dObj
+      );
+      if (existing.length) {
+        skippedDates.push(dKey);
+        continue;
+      }
 
-    const inserted = await prismaClient.$queryRawUnsafe(
-      'SELECT id, requestDate FROM wfh_requests WHERE employeeId = ? AND requestDate = ? ORDER BY id DESC LIMIT 1',
-      profile.id,
-      requestDate
-    );
+      await prismaClient.$executeRawUnsafe(
+        `INSERT INTO wfh_requests (employeeId, requestDate, isHalfDay, reason, status, createdAt, updatedAt)
+         VALUES (?, ?, ?, ?, 'PENDING', NOW(3), NOW(3))`,
+        profile.id,
+        dObj,
+        isHalfDay ? 1 : 0,
+        data.reason
+      );
+
+      const inserted = await prismaClient.$queryRawUnsafe(
+        'SELECT id, requestDate FROM wfh_requests WHERE employeeId = ? AND requestDate = ? ORDER BY id DESC LIMIT 1',
+        profile.id,
+        dObj
+      );
+      createdRows.push({
+        id: inserted.length ? String(inserted[0].id) : '',
+        requestDate: dKey,
+      });
+    }
+
+    if (createdRows.length === 0) {
+      throw new AppError(AppErrorCodes.CONFLICT, 'A WFH request already exists for the selected date(s).', 409);
+    }
+
+    const totalDays = isHalfDay ? 0.5 : createdRows.length;
+    const dateLabel = createdRows.length === 1 ? createdRows[0].requestDate : `${createdRows[0].requestDate} to ${createdRows[createdRows.length - 1].requestDate}`;
 
     try {
       await prismaClient.auditLog.create({
@@ -147,23 +179,23 @@ class WFHService {
           actorRole: reqUser.role,
           action: 'CREATE_WFH_REQUEST',
           entityType: 'WFHRequest',
-          entityId: inserted.length ? String(inserted[0].id) : String(profile.id),
-          metadata: JSON.stringify({ employeeId: profile.id, requestDate: dayKey, isHalfDay }),
+          entityId: createdRows[0].id || String(profile.id),
+          metadata: JSON.stringify({ employeeId: profile.id, startDate: startKey, endDate: endKey, totalDays, isHalfDay }),
         },
       });
     } catch { /* audit_logs table is optional on legacy DB */ }
 
-    logger.info('WFH request created', { employeeId: profile.id, date: dayKey, isHalfDay, by: reqUser.id });
+    logger.info('WFH request created', { employeeId: profile.id, dateLabel, totalDays, isHalfDay, by: reqUser.id });
 
     // Notify the reporting manager + HR Admins (email + in-app notification).
     try {
       const { notifyForApproval } = require('./notify.service');
       await notifyForApproval({
         actorUserId: reqUser.id,
-        subject: `New WFH request (${isHalfDay ? 'Half Day' : 'Full Day'})`,
+        subject: `New WFH request (${totalDays} day${totalDays === 1 ? '' : 's'})`,
         details: [
-          `Date: ${dayKey}`,
-          `Duration: ${isHalfDay ? 'Half Day' : 'Full Day'}`,
+          `Date(s): ${dateLabel}`,
+          `Duration: ${isHalfDay ? 'Half Day (0.5 day)' : `${totalDays} Full Day${totalDays === 1 ? '' : 's'}`}`,
           `Reason: ${data.reason || '—'}`,
         ],
         reviewPath: '/hr/wfh',
@@ -190,7 +222,7 @@ class WFHService {
         void NotificationService.notifyUser({
           userId: uid,
           title: `WFH Request — ${profile.name || profile.employeeCode}`,
-          message: `${profile.name || profile.employeeCode} applied for ${isHalfDay ? 'Half Day' : 'Full Day'} WFH on ${dayKey}.`,
+          message: `${profile.name || profile.employeeCode} applied for ${totalDays} day(s) WFH (${dateLabel}).`,
           type: 'WFH',
           link: '/hr/wfh',
         });
@@ -198,11 +230,14 @@ class WFHService {
     } catch { /* best effort */ }
 
     return {
-      id: inserted.length ? String(inserted[0].id) : '',
-      requestDate: dayKey,
+      id: createdRows[0].id,
+      requestDate: createdRows[0].requestDate,
       isHalfDay,
       reason: data.reason,
       status: 'PENDING',
+      createdCount: createdRows.length,
+      totalDays,
+      skippedDates,
       createdAt: new Date().toISOString(),
     };
   }

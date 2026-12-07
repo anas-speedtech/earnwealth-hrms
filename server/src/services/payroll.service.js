@@ -1873,6 +1873,10 @@ class PayrollService {
       throw new AppError(PayrollErrorCodes.PAYROLL_LOCKED, 'This payroll period is locked and cannot be recalculated.', 409);
     }
 
+    if (applyAttendanceProration) {
+      await this.ensureAttendanceUpdatedForPeriod(prismaClient, Number(month), Number(year));
+    }
+
     const salaryStructure = await this.findOpenSalaryStructure(prismaClient, profileId, {
       include: { components: { where: { isActive: true }, orderBy: { sortOrder: 'asc' } } },
     });
@@ -2103,6 +2107,10 @@ class PayrollService {
     });
     if (period && ['LOCKED', 'PAID'].includes(period.status)) {
       throw new AppError(PayrollErrorCodes.PAYROLL_LOCKED, 'This payroll period is locked and cannot be recalculated.', 409);
+    }
+
+    if (applyAttendanceProration) {
+      await this.ensureAttendanceUpdatedForPeriod(prismaClient, Number(month), Number(year));
     }
 
     const skippableCodes = new Set([
@@ -2598,7 +2606,10 @@ class PayrollService {
         skip,
         take: PAGE_SIZE,
         orderBy: [{ year: 'desc' }, { month: 'desc' }],
-        include: { components: { orderBy: { sortOrder: 'asc' } } },
+        include: {
+          components: { orderBy: { sortOrder: 'asc' } },
+          inputSnapshot: true,
+        },
       }),
       prismaClient.payrollRecord.count({ where }),
     ]);
@@ -2663,7 +2674,7 @@ class PayrollService {
       employeeId: existing.employeeId,
       month: existing.month,
       year: existing.year,
-      applyAttendanceProration: false,
+      applyAttendanceProration: true,
     });
   }
 
@@ -2738,7 +2749,10 @@ class PayrollService {
       where: { id: parseInt(payslipId, 10) },
       include: {
         payrollRecord: {
-          include: { components: { orderBy: { sortOrder: 'asc' } } },
+          include: {
+          components: { orderBy: { sortOrder: 'asc' } },
+          inputSnapshot: true,
+        },
         },
       },
     });
@@ -2764,7 +2778,10 @@ class PayrollService {
       where: { employeeId: profile.id, month, year },
       include: {
         payrollRecord: {
-          include: { components: { orderBy: { sortOrder: 'asc' } } },
+          include: {
+          components: { orderBy: { sortOrder: 'asc' } },
+          inputSnapshot: true,
+        },
         },
       },
     });
@@ -2869,7 +2886,10 @@ class PayrollService {
       orderBy: [{ year: 'desc' }, { month: 'desc' }, { id: 'desc' }],
       include: {
         payrollRecord: {
-          include: { components: { orderBy: { sortOrder: 'asc' } } },
+          include: {
+          components: { orderBy: { sortOrder: 'asc' } },
+          inputSnapshot: true,
+        },
         },
       },
     });
@@ -2954,7 +2974,10 @@ class PayrollService {
       where: { id: parseInt(payslipId, 10) },
       include: {
         payrollRecord: {
-          include: { components: { orderBy: { sortOrder: 'asc' } } },
+          include: {
+          components: { orderBy: { sortOrder: 'asc' } },
+          inputSnapshot: true,
+        },
         },
       },
     });
@@ -3856,6 +3879,76 @@ class PayrollService {
     return updated;
   }
 
+  static async ensureAttendanceUpdatedForPeriod(prismaClient, month, year) {
+    return this.ensureAttendanceUpdatedForPeriodInternal(prismaClient, month, year);
+  }
+
+  static async ensureAttendanceUpdatedForPeriodInternal(prismaClient, month, year) {
+    const m = Number(month);
+    const y = Number(year);
+    const istNow = new Date(Date.now() + 5.5 * 3600 * 1000);
+    const todayY = istNow.getUTCFullYear();
+    const todayM = istNow.getUTCMonth() + 1;
+    const todayD = istNow.getUTCDate();
+
+    if (y > todayY || (y === todayY && m > todayM)) {
+      throw new AppError(
+        AppErrorCodes.CONFLICT,
+        `Cannot run payroll for future period ${String(m).padStart(2, '0')}/${y}.`,
+        409
+      );
+    }
+
+    const daysInMonth = new Date(Date.UTC(y, m, 0)).getUTCDate();
+    const targetDay = (y === todayY && m === todayM) ? todayD : daysInMonth;
+    const monthStart = new Date(Date.UTC(y, m - 1, 1, 0, 0, 0));
+    const nextMonthStart = new Date(Date.UTC(y, m, 1, 0, 0, 0));
+
+    const holidayRows = await prismaClient.$queryRawUnsafe(
+      'SELECT date FROM holidays WHERE date >= ? AND date < ?',
+      monthStart,
+      nextMonthStart
+    ).catch(() => []);
+    const holidaySet = new Set(
+      (holidayRows || []).map((h) => new Date(h.date).toISOString().slice(0, 10))
+    );
+
+    let lastWorkingDay = 0;
+    for (let d = targetDay; d >= 1; d -= 1) {
+      const dt = new Date(Date.UTC(y, m - 1, d));
+      const dow = dt.getUTCDay();
+      const key = dt.toISOString().slice(0, 10);
+      if (dow !== 0 && dow !== 6 && !holidaySet.has(key)) {
+        lastWorkingDay = d;
+        break;
+      }
+    }
+    if (lastWorkingDay === 0) return;
+
+    const latestRows = await prismaClient.$queryRawUnsafe(
+      'SELECT MAX(punchTime) AS latestPunch FROM attendance_logs WHERE punchTime >= ? AND punchTime < ?',
+      monthStart,
+      nextMonthStart
+    );
+    const latestPunch = latestRows?.[0]?.latestPunch ? new Date(latestRows[0].latestPunch) : null;
+    const periodLabel = `${String(m).padStart(2, '0')}/${y}`;
+    if (!latestPunch || Number.isNaN(latestPunch.getTime())) {
+      throw new AppError(
+        AppErrorCodes.CONFLICT,
+        `Attendance is not updated for ${periodLabel}. Please upload/update the attendance table up to ${String(lastWorkingDay).padStart(2, '0')}/${periodLabel} before running payroll.`,
+        409
+      );
+    }
+    const latestDay = latestPunch.getUTCDate();
+    if (latestDay < lastWorkingDay) {
+      throw new AppError(
+        AppErrorCodes.CONFLICT,
+        `Attendance is only updated up to ${String(latestDay).padStart(2, '0')}/${periodLabel} (expected up to ${String(lastWorkingDay).padStart(2, '0')}/${periodLabel}). Please update the attendance table first before running payroll.`,
+        409
+      );
+    }
+  }
+
   static async getAttendancePayrollInputs(reqUser, employeeProfileId, month, year, periodId) {
     if (!this.canManagePayroll(reqUser) || !this.isValidMonthYear(Number(month), Number(year))) {
       throw new AppError(AppErrorCodes.VALIDATION_ERROR, 'A valid employee and payroll period are required.', 400);
@@ -3883,14 +3976,15 @@ class PayrollService {
     const matrix = await AttendanceService.computeMatrix(prismaClient, { yearNum: Number(year), monthNum: Number(month), employeeId: legacyEmployee.id });
     const allDays = matrix.rows[0]?.days || [];
 
-    // Payroll is usually run before the month ends (e.g. on the 28th), so days
-    // after the cutoff have no attendance yet. Counting them as absent would
-    // dock pay for days the employee has not worked through no fault of their
-    // own — restrict the proration window to the cutoff instead.
-    //
-    // Precedence: the period's own payrollCutoffDay (per-period override set by
-    // HR), then the company-wide PAYROLL_CUTOFF_DAY, then the full month.
+    // Payroll is usually run before the month ends (e.g. on the 28th or 29th),
+    // so days after today / the cutoff have no attendance yet. Counting them
+    // as absent would dock pay for days the employee has not worked through no
+    // fault of their own — restrict the proration window to today/cutoff.
     let effectiveCutoff = allDays.length;
+    const istNow = new Date(Date.now() + 5.5 * 3600 * 1000);
+    if (Number(year) === istNow.getUTCFullYear() && Number(month) === (istNow.getUTCMonth() + 1)) {
+      effectiveCutoff = Math.min(effectiveCutoff, istNow.getUTCDate());
+    }
     const envCutoff = Number(env.PAYROLL_CUTOFF_DAY) || 0;
     if (envCutoff > 0 && envCutoff < effectiveCutoff) effectiveCutoff = envCutoff;
     if (Number(periodId)) {
@@ -3904,22 +3998,26 @@ class PayrollService {
     const cutoffDay = effectiveCutoff;
     const days = allDays.filter((day) => day.day <= cutoffDay);
     const working = days.filter((day) => !day.isOffDay);
-    const present = working.reduce((total, day) => total + (day.status === 'P' ? 1 : day.status === 'H' ? 0.5 : 0), 0);
-    // The existing leave module does not yet expose paid/unpaid classification;
-    // approved leave is deliberately reported as paid with a warning so HR can
-    // correct the input before finalizing payroll.
-    const paidLeave = working.filter((day) => day.status === 'L').length;
-    const halfDays = working.filter((day) => day.status === 'H').length;
+    const present = working.reduce((total, day) => {
+      if (day.status === 'P' || day.status === 'WFH' || day.status === 'CO') return total + 1;
+      if (day.status === 'FHDL' || day.status === 'SHDL' || day.status === 'H') return total + 0.5;
+      return total;
+    }, 0);
+    const isUnpaidLeave = (day) => /UNPAID|LWP|LOSS/i.test(String(day.leaveType || ''));
+    const paidLeave = working.filter((day) => day.status === 'L' && !isUnpaidLeave(day)).length;
+    const unpaidLeaveDays = working.filter((day) => day.status === 'L' && isUnpaidLeave(day)).length;
+    const halfDays = working.filter((day) => ['FHDL', 'SHDL', 'H'].includes(day.status)).length;
     const lop = Math.max(0, working.length - present - paidLeave);
     const prorationFactor = working.length > 0 ? Math.min(1, Math.max(0, (present + paidLeave) / working.length)) : 1;
     const warnings = [
-      ...(paidLeave ? ['Approved leave is currently treated as paid; review leave classification before finalizing payroll.'] : []),
+      ...(paidLeave ? ['Approved paid leave is included as paid days; LWP/unpaid days are deducted.'] : []),
+      ...(lop > 0 ? [`${lop} LWP day(s) deducted from earnings.`] : []),
       ...(working.length > 0 && present === 0 && paidLeave === 0 ? ['No paid attendance was found; verify attendance before approving payroll.'] : []),
-      ...(cutoffDay < allDays.length ? [`Payroll cutoff is day ${cutoffDay}; days ${cutoffDay + 1}–${allDays.length} are excluded from proration.`] : []),
+      ...(cutoffDay < allDays.length ? [`Payroll cutoff is day ${cutoffDay}; days ${cutoffDay + 1}–${allDays.length} are excluded from LWP.`] : []),
     ];
     return {
       totalCalendarDays: allDays.length, workingDays: working.length, presentDays: present,
-      paidLeaveDays: paidLeave, unpaidLeaveDays: 0, lopDays: lop, halfDays,
+      paidLeaveDays: paidLeave, unpaidLeaveDays, lopDays: lop, halfDays,
       prorationFactor,
       cutoffDay,
       warnings,
@@ -4566,6 +4664,16 @@ class PayrollService {
       paidAt: payroll.paidAt ?? null,
       createdAt: payroll.createdAt,
       components: payroll.components || [],
+      attendanceSummary: payroll.inputSnapshot
+        ? {
+            workingDays: Number(payroll.inputSnapshot.workingDays),
+            presentDays: Number(payroll.inputSnapshot.presentDays),
+            paidLeaveDays: Number(payroll.inputSnapshot.paidLeaveDays),
+            lopDays: Number(payroll.inputSnapshot.lopDays),
+            halfDays: Number(payroll.inputSnapshot.halfDays),
+            prorationFactor: Number(payroll.inputSnapshot.prorationFactor),
+          }
+        : null,
     };
   }
 

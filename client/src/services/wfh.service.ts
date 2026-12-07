@@ -39,8 +39,13 @@ export interface WFHAllocation {
 }
 
 export const wfhService = {
-  async create(requestDate: string, reason: string, isHalfDay = false) {
-    const { data } = await api.post('/wfh/requests', { requestDate, reason, isHalfDay });
+  async create(requestDate: string, reason: string, isHalfDay = false, endDate?: string) {
+    const { data } = await api.post('/wfh/requests', {
+      requestDate,
+      ...(endDate ? { endDate } : {}),
+      reason,
+      isHalfDay,
+    });
     return data;
   },
 
