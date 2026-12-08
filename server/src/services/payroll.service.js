@@ -3999,14 +3999,20 @@ class PayrollService {
     const days = allDays.filter((day) => day.day <= cutoffDay);
     const working = days.filter((day) => !day.isOffDay);
     const present = working.reduce((total, day) => {
-      if (day.status === 'P' || day.status === 'WFH' || day.status === 'CO') return total + 1;
+      if (day.status === 'P') return total + 1;
+      if (day.status === 'WFH') return total + (day.wfhHalfDay ? 0.5 : 1);
+      if (day.status === 'CO') return total + (day.compOffHalfDay ? 0.5 : 1);
       if (day.status === 'FHDL' || day.status === 'SHDL' || day.status === 'H') return total + 0.5;
       return total;
     }, 0);
-    const isUnpaidLeave = (day) => /UNPAID|LWP|LOSS/i.test(String(day.leaveType || ''));
+    const isUnpaidLeave = (day) => Boolean(day.isUnpaidLeave) || /UNPAID|LWP|LOSS/i.test(String(day.leaveType || ''));
     const paidLeave = working.filter((day) => day.status === 'L' && !isUnpaidLeave(day)).length;
     const unpaidLeaveDays = working.filter((day) => day.status === 'L' && isUnpaidLeave(day)).length;
-    const halfDays = working.filter((day) => ['FHDL', 'SHDL', 'H'].includes(day.status)).length;
+    const halfDays = working.filter(
+      (day) => ['FHDL', 'SHDL', 'H'].includes(day.status)
+        || (day.status === 'WFH' && day.wfhHalfDay)
+        || (day.status === 'CO' && day.compOffHalfDay)
+    ).length;
     const lop = Math.max(0, working.length - present - paidLeave);
     const prorationFactor = working.length > 0 ? Math.min(1, Math.max(0, (present + paidLeave) / working.length)) : 1;
     const warnings = [

@@ -119,10 +119,14 @@ class AttendanceService {
     // UTC-fields == stored wall-clock, see monthStart above).
     const istMonthStart = new Date(Date.UTC(yearNum, monthNum - 1, 1, 0, 0, 0));
     const istMonthEnd = new Date(Date.UTC(yearNum, monthNum, 1, 0, 0, 0) - 1);
+    const leafFilterAliased = employeeId != null ? ' AND l.employeeId = ?' : '';
     const leaves = await prisma.$queryRawUnsafe(
-      `SELECT employeeId, type, startDate, endDate, status FROM leaves
-       WHERE status = 'APPROVED' AND endDate >= ? AND startDate <= ?${leafFilter}
-       ORDER BY startDate ASC`,
+      `SELECT l.employeeId, l.type, l.startDate, l.endDate, l.status,
+              lt.classification AS leaveClassification
+       FROM leaves l
+       LEFT JOIN leave_types lt ON BINARY lt.name = BINARY l.type
+       WHERE l.status = 'APPROVED' AND l.endDate >= ? AND l.startDate <= ?${leafFilterAliased}
+       ORDER BY l.startDate ASC`,
       ...(employeeId != null ? [istMonthStart, istMonthEnd, employeeId] : [istMonthStart, istMonthEnd])
     );
 
@@ -132,17 +136,19 @@ class AttendanceService {
     const wfhRangeStart = new Date(monthStart.getTime() - 5.5 * 3600 * 1000);
     const wfhRangeEnd = new Date(nextMonthStart.getTime() - 5.5 * 3600 * 1000);
     const wfhRows = await prisma.$queryRawUnsafe(
-      `SELECT employeeId, requestDate FROM wfh_requests
+      `SELECT employeeId, requestDate, isHalfDay FROM wfh_requests
        WHERE status = 'APPROVED' AND requestDate >= ? AND requestDate < ?${employeeId != null ? ' AND employeeId = ?' : ''}`,
       ...(employeeId != null ? [wfhRangeStart, wfhRangeEnd, employeeId] : [wfhRangeStart, wfhRangeEnd])
     ).catch(() => []);
-    // The existing Comp-Off module records redemptions in its ledger. Until a
-    // requested leave-date field is introduced, its USE date is the coverage
-    // date that must not be classified as LWP.
-    const compOffRows = await prisma.$queryRawUnsafe(
-      `SELECT employeeId, createdAt FROM comp_off_ledger WHERE type = 'USE'
-       AND createdAt >= ? AND createdAt < ?${employeeId != null ? ' AND employeeId = ?' : ''}`,
-      ...(employeeId != null ? [monthStart, nextMonthStart, employeeId] : [monthStart, nextMonthStart])
+
+    // Approved Comp-Off leave requests (multi-day or half-day) covering any day in this month.
+    const monthFirstKey = `${yearNum}-${String(monthNum).padStart(2, '0')}-01`;
+    const monthLastKey = `${yearNum}-${String(monthNum).padStart(2, '0')}-${String(daysInMonth).padStart(2, '0')}`;
+    const compOffLeaveRows = await prisma.$queryRawUnsafe(
+      `SELECT employeeId, startDate, endDate, isHalfDay
+       FROM comp_off_leave_requests
+       WHERE status = 'APPROVED' AND endDate >= ? AND startDate <= ?${employeeId != null ? ' AND employeeId = ?' : ''}`,
+      ...(employeeId != null ? [monthFirstKey, monthLastKey, employeeId] : [monthFirstKey, monthLastKey])
     ).catch(() => []);
 
     // Holidays listed in the month (off-day detection for comp-off
@@ -159,37 +165,54 @@ class AttendanceService {
       })
     );
 
-    // employeeId -> Map(dayNumber -> leaveType) on approved leave.
+    const monthFirstDayUtc = new Date(Date.UTC(yearNum, monthNum - 1, 1));
+    const monthLastDayUtc = new Date(Date.UTC(yearNum, monthNum - 1, daysInMonth));
+
+    // employeeId -> Map(dayNumber -> { type, unpaid }) on approved leave (clamped to month).
     const leaveDays = new Map();
     for (const row of leaves) {
       const empKey = String(row.employeeId);
-      // Leave dates come back as Dates whose UTC fields equal the stored IST
-      // wall-clock, so read the UTC day directly (no offset).
-      const start = new Date(row.startDate);
-      const end = new Date(row.endDate);
-      if (start.getUTCFullYear() !== yearNum || (start.getUTCMonth() + 1) !== monthNum) continue;
+      const rawStart = new Date(row.startDate);
+      const rawEnd = new Date(row.endDate);
+      const startDay = new Date(Date.UTC(rawStart.getUTCFullYear(), rawStart.getUTCMonth(), rawStart.getUTCDate()));
+      const endDay = new Date(Date.UTC(rawEnd.getUTCFullYear(), rawEnd.getUTCMonth(), rawEnd.getUTCDate()));
+      const clampedStart = startDay < monthFirstDayUtc ? monthFirstDayUtc : startDay;
+      const clampedEnd = endDay > monthLastDayUtc ? monthLastDayUtc : endDay;
+      if (clampedStart > clampedEnd) continue;
       if (!leaveDays.has(empKey)) leaveDays.set(empKey, new Map());
       const map = leaveDays.get(empKey);
       const leaveType = String(row.type || 'LEAVE').toUpperCase();
-      for (let d = start.getUTCDate(); d <= Math.min(end.getUTCDate(), daysInMonth); d++) {
-        map.set(d, leaveType);
+      const unpaid = String(row.leaveClassification || '').toUpperCase() === 'UNPAID' || /UNPAID|LWP|LOSS/i.test(leaveType);
+      for (let d = clampedStart.getUTCDate(); d <= clampedEnd.getUTCDate(); d++) {
+        map.set(d, { type: leaveType, unpaid });
       }
     }
 
-    const mapCoveredDays = (rows, field, shiftIst = false) => {
-      const result = new Map();
-      for (const row of rows) {
-        const raw = new Date(row[field]);
-        const date = shiftIst ? new Date(raw.getTime() + 5.5 * 3600 * 1000) : raw;
-        if (date.getUTCFullYear() !== yearNum || date.getUTCMonth() + 1 !== monthNum) continue;
-        const key = String(row.employeeId);
-        if (!result.has(key)) result.set(key, new Set());
-        result.get(key).add(date.getUTCDate());
+    const wfhDays = new Map();
+    for (const row of wfhRows) {
+      const date = new Date(new Date(row.requestDate).getTime() + 5.5 * 3600 * 1000);
+      if (date.getUTCFullYear() !== yearNum || date.getUTCMonth() + 1 !== monthNum) continue;
+      const key = String(row.employeeId);
+      if (!wfhDays.has(key)) wfhDays.set(key, new Map());
+      wfhDays.get(key).set(date.getUTCDate(), { isHalfDay: Boolean(row.isHalfDay) });
+    }
+
+    const compOffDays = new Map();
+    for (const row of compOffLeaveRows) {
+      const rawStart = new Date(row.startDate);
+      const rawEnd = new Date(row.endDate);
+      const startDay = new Date(Date.UTC(rawStart.getUTCFullYear(), rawStart.getUTCMonth(), rawStart.getUTCDate()));
+      const endDay = new Date(Date.UTC(rawEnd.getUTCFullYear(), rawEnd.getUTCMonth(), rawEnd.getUTCDate()));
+      const clampedStart = startDay < monthFirstDayUtc ? monthFirstDayUtc : startDay;
+      const clampedEnd = endDay > monthLastDayUtc ? monthLastDayUtc : endDay;
+      if (clampedStart > clampedEnd) continue;
+      const key = String(row.employeeId);
+      if (!compOffDays.has(key)) compOffDays.set(key, new Map());
+      const map = compOffDays.get(key);
+      for (let d = clampedStart.getUTCDate(); d <= clampedEnd.getUTCDate(); d++) {
+        map.set(d, { isHalfDay: Boolean(row.isHalfDay) });
       }
-      return result;
-    };
-    const wfhDays = mapCoveredDays(wfhRows, 'requestDate', true);
-    const compOffDays = mapCoveredDays(compOffRows, 'createdAt', false);
+    }
 
     // employeeId -> day -> { firstIn, lastOut }
     const byEmpDay = new Map();
@@ -260,10 +283,14 @@ class AttendanceService {
         const lastOut = cell?.lastOut || null;
         const hasIn = !!firstIn;
         const hasOut = !!lastOut;
-        const leaveType = empLeaveDays?.get(d) || null;
+        const leaveInfo = empLeaveDays?.get(d) || null;
+        const leaveType = leaveInfo?.type || null;
+        const isUnpaidLeave = Boolean(leaveInfo?.unpaid);
         const onLeave = Boolean(leaveType);
-        const onWfh = empWfhDays?.has(d);
-        const onCompOff = empCompOffDays?.has(d);
+        const wfhInfo = empWfhDays?.get(d) || null;
+        const onWfh = Boolean(wfhInfo);
+        const compOffInfo = empCompOffDays?.get(d) || null;
+        const onCompOff = Boolean(compOffInfo);
         const isOffDay = offDaysFor(emp).has(d);
         const hrLock = lockedDays.get(`${emp.id}:${d}`);
 
@@ -312,8 +339,11 @@ class AttendanceService {
           status,
           onLeave,
           leaveType,
+          isUnpaidLeave,
           onWfh,
+          wfhHalfDay: Boolean(wfhInfo?.isHalfDay),
           onCompOff,
+          compOffHalfDay: Boolean(compOffInfo?.isHalfDay),
           hrLocked: Boolean(hrLock),
           lockReason: hrLock?.reason || null,
           halfDay,

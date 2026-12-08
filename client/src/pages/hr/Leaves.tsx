@@ -5,7 +5,7 @@ import Header from '../../components/layout/Header';
 import { useAuth } from '../../contexts/AuthContext';
 import { leaveService, LeaveRequestItem, LeaveBalanceItem } from '../../services/leave.service';
 import { wfhService, WFHRequest } from '../../services/wfh.service';
-import { compoffService, CompOffCreditItem } from '../../services/compoff.service';
+import { compoffService, CompOffCreditItem, CompOffLeaveRequest } from '../../services/compoff.service';
 import { formatISTDay } from '../../utils/dates';
 import { organizationService } from '../../services/organization.service';
 import StatusBadge, { StatusBadgeTone } from '../../components/shared/StatusBadge';
@@ -51,6 +51,7 @@ export default function HrLeavesPage() {
   const [wfhLoading, setWfhLoading] = useState(true);
 
   const [pendingCredits, setPendingCredits] = useState<CompOffCreditItem[]>([]);
+  const [pendingCompOffLeaves, setPendingCompOffLeaves] = useState<CompOffLeaveRequest[]>([]);
   const [compOffLoading, setCompOffLoading] = useState(true);
 
   const userRole = user?.role || '';
@@ -92,9 +93,15 @@ export default function HrLeavesPage() {
 
   const loadCompOff = async () => {
     try {
-      setPendingCredits(await compoffService.listPendingCredits());
+      const [credits, leaves] = await Promise.all([
+        compoffService.listPendingCredits().catch(() => []),
+        compoffService.listPendingCompOffLeaves().catch(() => []),
+      ]);
+      setPendingCredits(credits);
+      setPendingCompOffLeaves(leaves);
     } catch {
       setPendingCredits([]);
+      setPendingCompOffLeaves([]);
     } finally {
       setCompOffLoading(false);
     }
@@ -181,6 +188,21 @@ export default function HrLeavesPage() {
       loadWfh();
     } catch (err: unknown) {
       toast.error(errorMessage(err, 'Failed to reject the WFH request.'));
+    } finally {
+      setSubmitting(null);
+    }
+  };
+
+  const handleReviewCompOffLeave = async (leaveId: number, action: 'APPROVE' | 'REJECT') => {
+    const comment = action === 'REJECT' ? window.prompt('Reason for rejecting this Comp-Off request:') : '';
+    if (action === 'REJECT' && (!comment || !comment.trim())) return;
+    setSubmitting(`col-${leaveId}`);
+    try {
+      await compoffService.reviewCompOffLeave(leaveId, action, comment ? comment.trim() : undefined);
+      toast.success(action === 'APPROVE' ? 'Comp-off request approved.' : 'Comp-off request rejected.');
+      loadCompOff();
+    } catch (err: unknown) {
+      toast.error(errorMessage(err, 'Failed to review the comp-off request.'));
     } finally {
       setSubmitting(null);
     }
@@ -498,42 +520,91 @@ export default function HrLeavesPage() {
                 Loading comp-off credits…
               </div>
             ) : (
-              <>
-                <h3 className="mb-3 text-[15px] font-bold tracking-tight text-slate-900">Pending comp-off credits</h3>
-                {pendingCredits.length === 0 ? (
-                  <div className={CARD}>
-                    <EmptyState icon={<Inbox size={20} />} title="No pending comp-off credits" description="Nothing is waiting on review." />
-                  </div>
-                ) : (
-                  <div className="space-y-4">
-                    {pendingCredits.map((credit) => (
-                      <div key={credit.id} className={`p-4 ${CARD}`}>
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <div className="min-w-0">
-                            <p className="text-[13px] font-semibold text-slate-800">
-                              {credit.employeeName || 'Employee'} — from {formatISTDay(String(credit.sourceDate))}
-                            </p>
-                            <p className="mt-0.5 text-xs text-slate-500">
-                              {credit.earnedDays} earned · {credit.usedDays} used · {credit.remaining} remaining
-                            </p>
+              <div className="space-y-8">
+                <div>
+                  <h3 className="mb-3 text-[15px] font-bold tracking-tight text-slate-900">Pending comp-off leave requests</h3>
+                  {pendingCompOffLeaves.length === 0 ? (
+                    <div className={CARD}>
+                      <EmptyState icon={<Inbox size={20} />} title="No pending comp-off requests" description="Nothing is waiting on review." />
+                    </div>
+                  ) : (
+                    <div className="space-y-4">
+                      {pendingCompOffLeaves.map((req) => (
+                        <div key={req.id} className={`p-4 ${CARD}`}>
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="min-w-0">
+                              <p className="text-[13px] font-semibold text-slate-800">
+                                {req.employeeName || req.employeeCode || 'Employee'} — {formatISTDay(req.startDate)}
+                                {req.endDate !== req.startDate ? ` → ${formatISTDay(req.endDate)}` : ''}
+                              </p>
+                              <p className="mt-0.5 text-xs text-slate-500">
+                                {req.isHalfDay ? 'Half Day (0.5 day)' : `${req.totalDays} day(s)`}
+                                {req.reason ? ` · ${req.reason}` : ''}
+                              </p>
+                            </div>
+                            <StatusBadge tone="amber" dot>Pending</StatusBadge>
                           </div>
-                          <StatusBadge tone="amber" dot>Pending</StatusBadge>
+                          <div className="mt-3 flex gap-2">
+                            <Button
+                              size="sm"
+                              onClick={() => handleReviewCompOffLeave(req.id, 'APPROVE')}
+                              disabled={submitting === `col-${req.id}`}
+                              isLoading={submitting === `col-${req.id}`}
+                            >
+                              Approve
+                            </Button>
+                            <Button
+                              size="sm"
+                              variant="danger"
+                              onClick={() => handleReviewCompOffLeave(req.id, 'REJECT')}
+                              disabled={submitting === `col-${req.id}`}
+                            >
+                              Reject
+                            </Button>
+                          </div>
                         </div>
-                        <div className="mt-3">
-                          <Button
-                            size="sm"
-                            onClick={() => handleApproveCredit(credit.id, 'APPROVE')}
-                            disabled={submitting === String(credit.id)}
-                            isLoading={submitting === String(credit.id)}
-                          >
-                            Approve
-                          </Button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                <div>
+                  <h3 className="mb-3 text-[15px] font-bold tracking-tight text-slate-900">Pending comp-off credits</h3>
+                  {pendingCredits.length === 0 ? (
+                    <div className={CARD}>
+                      <EmptyState icon={<Inbox size={20} />} title="No pending comp-off credits" description="Nothing is waiting on review." />
+                    </div>
+                  ) : (
+                    <div className="space-y-4">
+                      {pendingCredits.map((credit) => (
+                        <div key={credit.id} className={`p-4 ${CARD}`}>
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="min-w-0">
+                              <p className="text-[13px] font-semibold text-slate-800">
+                                {credit.employeeName || 'Employee'} — from {formatISTDay(String(credit.sourceDate))}
+                              </p>
+                              <p className="mt-0.5 text-xs text-slate-500">
+                                {credit.earnedDays} earned · {credit.usedDays} used · {credit.remaining} remaining
+                              </p>
+                            </div>
+                            <StatusBadge tone="amber" dot>Pending</StatusBadge>
+                          </div>
+                          <div className="mt-3">
+                            <Button
+                              size="sm"
+                              onClick={() => handleApproveCredit(credit.id, 'APPROVE')}
+                              disabled={submitting === String(credit.id)}
+                              isLoading={submitting === String(credit.id)}
+                            >
+                              Approve
+                            </Button>
+                          </div>
                         </div>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
             )}
           </section>
         )}

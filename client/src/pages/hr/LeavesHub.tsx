@@ -5,6 +5,9 @@ import DashboardShell from '../../components/layout/DashboardShell';
 import Header from '../../components/layout/Header';
 import { useAuth } from '../../contexts/AuthContext';
 import { leaveService, LeaveBalanceItem, LeaveTile, LeaveTileRequest } from '../../services/leave.service';
+import { wfhService } from '../../services/wfh.service';
+import { compoffService } from '../../services/compoff.service';
+import { formatISTDay } from '../../utils/dates';
 import StatusBadge from '../../components/shared/StatusBadge';
 import Spinner from '../../components/ui/Spinner';
 import EmptyState from '../../components/ui/EmptyState';
@@ -225,19 +228,134 @@ function DrillRow({ request }: { request: LeaveTileRequest }) {
   );
 }
 
-// ---- All Requests pane (broad list, reusable) ----
+// ---- All Requests pane (unified Leave + WFH + Comp-Off requests) ----
+interface UnifiedRequestRow {
+  key: string;
+  id: string;
+  kind: 'LEAVE' | 'WFH' | 'COMPOFF';
+  employeeName: string;
+  typeLabel: string;
+  startDate: string;
+  endDate: string;
+  reason: string;
+  status: string;
+  createdAt: string;
+}
+
 function AllRequestsPane() {
-  const [rows, setRows] = useState<LeaveTileRequest[]>([]);
+  const [rows, setRows] = useState<UnifiedRequestRow[]>([]);
   const [loading, setLoading] = useState(true);
+  const [kindFilter, setKindFilter] = useState<'ALL' | 'LEAVE' | 'WFH' | 'COMPOFF'>('ALL');
+  const [actingKey, setActingKey] = useState<string | null>(null);
+  const [rejectTarget, setRejectTarget] = useState<UnifiedRequestRow | null>(null);
+  const [rejectReason, setRejectReason] = useState('');
+
+  const loadAll = async () => {
+    setLoading(true);
+    try {
+      const [leavesRes, wfhRes, compoffRes] = await Promise.all([
+        leaveService.getAllRequests({ page: 1 }).catch(() => ({ requests: [] })),
+        wfhService.listAll(1).catch(() => ({ requests: [] })),
+        compoffService.listPendingCompOffLeaves().catch(() => []),
+      ]);
+
+      const leaveRows: UnifiedRequestRow[] = ((leavesRes.requests || []) as unknown as LeaveTileRequest[]).map((r) => ({
+        key: `leave-${r.id}`,
+        id: String(r.id),
+        kind: 'LEAVE',
+        employeeName: r.employeeName || r.employeeCode || '—',
+        typeLabel: r.leaveTypeName || r.type || 'Leave',
+        startDate: r.startDate,
+        endDate: r.endDate,
+        reason: r.reason || '—',
+        status: r.status,
+        createdAt: (r as unknown as { createdAt?: string }).createdAt || r.startDate,
+      }));
+
+      const wfhRows: UnifiedRequestRow[] = (wfhRes.requests || []).map((w) => {
+        const wAny = w as unknown as { employeeName?: string; employeeCode?: string; isHalfDay?: boolean; createdAt?: string };
+        return {
+          key: `wfh-${w.id}`,
+          id: String(w.id),
+          kind: 'WFH',
+          employeeName: wAny.employeeName || wAny.employeeCode || '—',
+          typeLabel: wAny.isHalfDay ? 'WFH (Half Day)' : 'WFH (Full Day)',
+          startDate: w.requestDate,
+          endDate: w.requestDate,
+          reason: w.reason || '—',
+          status: w.status,
+          createdAt: wAny.createdAt || w.requestDate,
+        };
+      });
+
+      const compOffRows: UnifiedRequestRow[] = (compoffRes || []).map((c) => ({
+        key: `compoff-${c.id}`,
+        id: String(c.id),
+        kind: 'COMPOFF',
+        employeeName: c.employeeName || c.employeeCode || '—',
+        typeLabel: c.isHalfDay ? 'Comp-Off (0.5 day)' : `Comp-Off (${c.totalDays} day${c.totalDays === 1 ? '' : 's'})`,
+        startDate: c.startDate,
+        endDate: c.endDate,
+        reason: c.reason || '—',
+        status: c.status,
+        createdAt: c.createdAt || c.startDate,
+      }));
+
+      const combined = [...compOffRows, ...wfhRows, ...leaveRows].sort((a, b) => {
+        if (a.status === 'PENDING' && b.status !== 'PENDING') return -1;
+        if (a.status !== 'PENDING' && b.status === 'PENDING') return 1;
+        return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
+      });
+      setRows(combined);
+    } finally {
+      setLoading(false);
+    }
+  };
+
   useEffect(() => {
-    let mounted = true;
-    leaveService
-      .getAllRequests({ page: 1 })
-      .then((res) => { if (mounted) setRows(res.requests as unknown as LeaveTileRequest[]); })
-      .catch(() => {})
-      .finally(() => { if (mounted) setLoading(false); });
-    return () => { mounted = false; };
+    void loadAll();
   }, []);
+
+  const handleApprove = async (row: UnifiedRequestRow) => {
+    setActingKey(row.key);
+    try {
+      if (row.kind === 'LEAVE') await leaveService.approveRequest(row.id);
+      else if (row.kind === 'WFH') await wfhService.approve(row.id);
+      else await compoffService.reviewCompOffLeave(Number(row.id), 'APPROVE');
+      toast.success('Request approved.');
+      await loadAll();
+    } catch (err) {
+      const msg = (err as { response?: { data?: { error?: { message?: string } } } })?.response?.data?.error?.message || 'Approval failed.';
+      toast.error(msg);
+    } finally {
+      setActingKey(null);
+    }
+  };
+
+  const handleReject = async () => {
+    if (!rejectTarget) return;
+    if (!rejectReason.trim()) {
+      toast.error('Please enter a rejection reason.');
+      return;
+    }
+    setActingKey(rejectTarget.key);
+    try {
+      if (rejectTarget.kind === 'LEAVE') await leaveService.rejectRequest(rejectTarget.id, rejectReason.trim());
+      else if (rejectTarget.kind === 'WFH') await wfhService.reject(rejectTarget.id, rejectReason.trim());
+      else await compoffService.reviewCompOffLeave(Number(rejectTarget.id), 'REJECT', rejectReason.trim());
+      toast.success('Request rejected.');
+      setRejectTarget(null);
+      setRejectReason('');
+      await loadAll();
+    } catch (err) {
+      const msg = (err as { response?: { data?: { error?: { message?: string } } } })?.response?.data?.error?.message || 'Rejection failed.';
+      toast.error(msg);
+    } finally {
+      setActingKey(null);
+    }
+  };
+
+  const visibleRows = kindFilter === 'ALL' ? rows : rows.filter((r) => r.kind === kindFilter);
 
   if (loading)
     return (
@@ -246,38 +364,118 @@ function AllRequestsPane() {
         Loading requests…
       </div>
     );
-  if (rows.length === 0)
-    return (
-      <div className={CARD}>
-        <EmptyState icon={<CalendarX2 size={20} />} title="No leave requests" description="Nothing has been requested yet." />
-      </div>
-    );
+
   return (
-    <div className={`overflow-x-auto ${CARD}`}>
-      <table className="w-full text-sm">
-        <thead className="bg-slate-50/60 text-left">
-          <tr>
-            <th className="px-4 py-2.5 text-[11px] font-semibold uppercase tracking-wide text-slate-400">Employee</th>
-            <th className="px-4 py-2.5 text-[11px] font-semibold uppercase tracking-wide text-slate-400">Type</th>
-            <th className="px-4 py-2.5 text-[11px] font-semibold uppercase tracking-wide text-slate-400">Dates</th>
-            <th className="px-4 py-2.5 text-[11px] font-semibold uppercase tracking-wide text-slate-400">Status</th>
-          </tr>
-        </thead>
-        <tbody>
-          {rows.map((r) => (
-            <tr key={r.id} className="border-t border-slate-100 text-[13px] transition hover:bg-slate-50/60">
-              <td className="px-4 py-3 font-medium text-slate-700">{r.employeeName || r.employeeCode || '—'}</td>
-              <td className="px-4 py-3 text-slate-600">{r.leaveTypeName || r.type || '—'}</td>
-              <td className="px-4 py-3 text-slate-600">
-                {new Date(r.startDate).toLocaleDateString('en-IN')} → {new Date(r.endDate).toLocaleDateString('en-IN')}
-              </td>
-              <td className="px-4 py-3">
-                <StatusBadge tone={statusTone(r.status)}>{r.status}</StatusBadge>
-              </td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
+    <div className="space-y-4">
+      <div className="flex flex-wrap gap-2">
+        {([
+          ['ALL', `All (${rows.length})`],
+          ['LEAVE', `Leaves (${rows.filter((r) => r.kind === 'LEAVE').length})`],
+          ['WFH', `WFH (${rows.filter((r) => r.kind === 'WFH').length})`],
+          ['COMPOFF', `Comp-Off (${rows.filter((r) => r.kind === 'COMPOFF').length})`],
+        ] as ['ALL' | 'LEAVE' | 'WFH' | 'COMPOFF', string][]).map(([key, label]) => (
+          <button
+            key={key}
+            type="button"
+            onClick={() => setKindFilter(key)}
+            className={`rounded-lg px-3 py-1.5 text-[12px] font-medium transition ${
+              kindFilter === key
+                ? 'bg-slate-900 text-white'
+                : 'border border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+            }`}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+
+      {visibleRows.length === 0 ? (
+        <div className={CARD}>
+          <EmptyState icon={<CalendarX2 size={20} />} title="No requests" description="Nothing has been requested yet." />
+        </div>
+      ) : (
+        <div className={`overflow-x-auto ${CARD}`}>
+          <table className="w-full text-sm">
+            <thead className="bg-slate-50/60 text-left">
+              <tr>
+                <th className="px-4 py-2.5 text-[11px] font-semibold uppercase tracking-wide text-slate-400">Employee</th>
+                <th className="px-4 py-2.5 text-[11px] font-semibold uppercase tracking-wide text-slate-400">Type</th>
+                <th className="px-4 py-2.5 text-[11px] font-semibold uppercase tracking-wide text-slate-400">Dates</th>
+                <th className="px-4 py-2.5 text-[11px] font-semibold uppercase tracking-wide text-slate-400">Reason</th>
+                <th className="px-4 py-2.5 text-[11px] font-semibold uppercase tracking-wide text-slate-400">Status</th>
+                <th className="px-4 py-2.5 text-[11px] font-semibold uppercase tracking-wide text-slate-400">Actions</th>
+              </tr>
+            </thead>
+            <tbody>
+              {visibleRows.map((r) => (
+                <tr key={r.key} className="border-t border-slate-100 text-[13px] transition hover:bg-slate-50/60">
+                  <td className="px-4 py-3 font-medium text-slate-700">{r.employeeName}</td>
+                  <td className="px-4 py-3 text-slate-600">{r.typeLabel}</td>
+                  <td className="px-4 py-3 text-slate-600 whitespace-nowrap">
+                    {formatISTDay(r.startDate)}
+                    {r.endDate !== r.startDate ? ` → ${formatISTDay(r.endDate)}` : ''}
+                  </td>
+                  <td className="px-4 py-3 text-slate-500 max-w-xs truncate" title={r.reason}>{r.reason}</td>
+                  <td className="px-4 py-3">
+                    <StatusBadge tone={statusTone(r.status)}>{r.status}</StatusBadge>
+                  </td>
+                  <td className="px-4 py-3">
+                    {r.status === 'PENDING' ? (
+                      <div className="flex items-center gap-2">
+                        <Button
+                          size="sm"
+                          onClick={() => void handleApprove(r)}
+                          disabled={actingKey === r.key}
+                          isLoading={actingKey === r.key}
+                        >
+                          Approve
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="danger"
+                          onClick={() => { setRejectTarget(r); setRejectReason(''); }}
+                          disabled={actingKey === r.key}
+                        >
+                          Reject
+                        </Button>
+                      </div>
+                    ) : (
+                      <span className="text-xs text-slate-400">—</span>
+                    )}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      <Modal
+        isOpen={rejectTarget !== null}
+        onClose={() => setRejectTarget(null)}
+        title="Reject Request"
+        footer={
+          <>
+            <Button variant="secondary" onClick={() => setRejectTarget(null)}>Cancel</Button>
+            <Button variant="danger" onClick={() => void handleReject()} isLoading={actingKey === rejectTarget?.key}>
+              Confirm Reject
+            </Button>
+          </>
+        }
+      >
+        <div className="space-y-3">
+          <p className="text-[13px] text-slate-600">
+            Provide a reason for rejecting {rejectTarget?.employeeName}&apos;s {rejectTarget?.typeLabel} request:
+          </p>
+          <textarea
+            rows={3}
+            value={rejectReason}
+            onChange={(e) => setRejectReason(e.target.value)}
+            placeholder="Reason for rejection"
+            className="w-full rounded-lg border border-slate-200 p-2.5 text-[13px] text-slate-900 outline-none focus:border-cyan-500"
+          />
+        </div>
+      </Modal>
     </div>
   );
 }

@@ -64,6 +64,7 @@ export interface CompOffLedgerPage {
 export interface CompOffLeaveRequest {
   id: number;
   employeeName?: string;
+  employeeCode?: string;
   startDate: string;
   endDate: string;
   isHalfDay: boolean;
