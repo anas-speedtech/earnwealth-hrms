@@ -42,7 +42,7 @@ const PAGE_SIZE = 20;
 // `employees` table, keyed off users.id. Raw SQL mirrors the comp-off
 // module's resolveEmployeeId so WFH and comp-off never disagree about who
 // an employee "is".
-const resolveEmpSql = 'SELECT id, employeeCode, name, worksSaturday, managerId FROM employees WHERE userId = ? LIMIT 1';
+const resolveEmpSql = 'SELECT id, employeeCode, name, reportingManagerId FROM employees WHERE userId = ? LIMIT 1';
 
 // Serialize a stored datetime(3) to its IST "YYYY-MM-DD" so the client's
 // date rendering (which expects a day key) works.
@@ -67,8 +67,8 @@ class WFHService {
       name: rows[0].name,
       firstName: nameParts[0] || '',
       lastName: nameParts.slice(1).join(' '),
-      worksSaturday: Boolean(rows[0].worksSaturday),
-      managerId: rows[0].managerId ? Number(rows[0].managerId) : null,
+      worksSaturday: false,
+      managerId: rows[0].reportingManagerId ? Number(rows[0].reportingManagerId) : null,
     };
   }
 
@@ -470,13 +470,8 @@ class WFHService {
     // Weekly Off day (valid 3 months, FIFO lapse). Idempotent per (employeeId, sourceDate).
     let compOffCredited = 0;
     try {
-      const empRows = await prismaClient.$queryRawUnsafe(
-        'SELECT worksSaturday FROM employees WHERE id = ? LIMIT 1',
-        Number(request.employeeId)
-      );
-      const worksSaturday = Boolean(empRows?.[0]?.worksSaturday);
       const dow = new Date(`${dayKey}T00:00:00Z`).getUTCDay(); // 0=Sun, 6=Sat
-      const isWeeklyOff = dow === 0 || (dow === 6 && !worksSaturday);
+      const isWeeklyOff = dow === 0 || dow === 6;
       const holidayRows = await prismaClient.$queryRawUnsafe(
         'SELECT id FROM holidays WHERE date = ? LIMIT 1',
         dayKey

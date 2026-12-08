@@ -164,41 +164,10 @@ router.get('/compoff/my-leaves', authenticate, validateQuery(z.object({
   status: z.string().optional(),
 })), async (req, res, next) => {
   try {
-    const prismaClient = getPrisma();
-    // employees.userId is the relation key; employeeProfile is not a model.
-    const profile = await prismaClient.employee.findUnique({
-      where: { userId: req.user.id },
-      select: { id: true },
+    const result = await CompOffService.getMyLeaveRequests(req.user, {
+      page: parseInt(req.query.page) || 1,
     });
-    if (!profile) {
-      return res.status(404).json({ message: 'Employee profile not found.' });
-    }
-
-    const page = parseInt(req.query.page) || 1;
-    const skip = (page - 1) * PAGE_SIZE;
-    const where = { employeeId: profile.id };
-    if (req.query.status) where.status = req.query.status;
-
-    const [leaves, total] = await Promise.all([
-      prismaClient.compOffLeave.findMany({ where, skip, take: PAGE_SIZE, orderBy: { createdAt: 'desc' } }),
-      prismaClient.compOffLeave.count({ where }),
-    ]);
-
-    return res.json({
-      requests: leaves.map((l) => ({
-        id: l.id,
-        startDate: l.startDate,
-        endDate: l.endDate,
-        isHalfDay: l.isHalfDay,
-        totalDays: Number(l.totalDays),
-        reason: l.reason,
-        status: l.status,
-        reviewComment: l.reviewComment,
-        reviewedAt: l.reviewedAt,
-        createdAt: l.createdAt,
-      })),
-      pagination: { page, pageSize: PAGE_SIZE, total, pages: Math.ceil(total / PAGE_SIZE) || 1 },
-    });
+    return res.json(result);
   } catch (err) {
     next(err);
   }

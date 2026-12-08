@@ -800,6 +800,50 @@ class CompOffService {
     return rows;
   }
 
+  static async getMyLeaveRequests(reqUser, { page = 1 } = {}) {
+    const prismaClient = getPrisma();
+    const empId = await resolveEmployeeId(prismaClient, reqUser, null);
+    const safePage = Math.max(1, Number(page) || 1);
+    const offset = (safePage - 1) * PAGE_SIZE;
+
+    const [rows, countRows] = await Promise.all([
+      prismaClient.$queryRawUnsafe(
+        `SELECT id, creditId, amount, note, createdAt
+         FROM comp_off_ledger
+         WHERE employeeId = ? AND entryType = 'USE'
+         ORDER BY createdAt DESC
+         LIMIT ${PAGE_SIZE} OFFSET ${offset}`,
+        empId
+      ),
+      prismaClient.$queryRawUnsafe(
+        `SELECT COUNT(*) AS total FROM comp_off_ledger WHERE employeeId = ? AND entryType = 'USE'`,
+        empId
+      ),
+    ]);
+
+    const total = Number(countRows?.[0]?.total || 0);
+    return {
+      requests: (rows || []).map((r) => ({
+        id: String(r.id),
+        startDate: r.createdAt,
+        endDate: r.createdAt,
+        isHalfDay: Number(r.amount) === 0.5,
+        totalDays: Number(r.amount || 0),
+        reason: r.note || 'Comp-Off redeemed',
+        status: 'APPROVED',
+        reviewComment: null,
+        reviewedAt: r.createdAt,
+        createdAt: r.createdAt,
+      })),
+      pagination: {
+        page: safePage,
+        pageSize: PAGE_SIZE,
+        total,
+        pages: Math.ceil(total / PAGE_SIZE) || 1,
+      },
+    };
+  }
+
   static async reviewCredit(reqUser, id, action, reason) {
     return CompOffService.reviewCompOffLeave(reqUser, id, action, reason);
   }
