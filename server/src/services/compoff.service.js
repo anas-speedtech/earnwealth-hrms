@@ -751,7 +751,10 @@ class CompOffService {
     // Determine requested days & enforce maximum 2 consecutive comp-off days.
     const startKey = startDate ? String(startDate).slice(0, 10) : '';
     const endKey = endDate ? String(endDate).slice(0, 10) : startKey;
-    if (isHalfDay && startKey && endKey && startKey !== endKey) {
+    if (!startKey || !endKey) {
+      throw new AppError(AppErrorCodes.VALIDATION_ERROR, 'Start date and end date are required.', 400);
+    }
+    if (isHalfDay && startKey !== endKey) {
       throw new AppError(
         AppErrorCodes.VALIDATION_ERROR,
         'Half day comp-off can only be applied for a single date.',
@@ -761,7 +764,7 @@ class CompOffService {
     let days = 1;
     if (isHalfDay) {
       days = 0.5;
-    } else if (startKey && endKey) {
+    } else {
       const s = new Date(`${startKey}T00:00:00Z`);
       const e = new Date(`${endKey}T00:00:00Z`);
       if (!Number.isNaN(s.getTime()) && !Number.isNaN(e.getTime())) {
@@ -779,7 +782,9 @@ class CompOffService {
       );
     }
 
-    // Find all non-expired credits ordered FIFO (oldest sourceDate / expiry first).
+    await CompOffService.ensureLeaveRequestsTable(prismaClient);
+
+    // Compute available non-expired credits minus any already-PENDING requests.
     const credits = await prismaClient.$queryRawUnsafe(
       `SELECT id, earnedDays, usedDays, (earnedDays - usedDays) AS remaining
        FROM comp_off_credits
@@ -788,32 +793,49 @@ class CompOffService {
       empId
     );
     const remainingOf = (c) => (c.remaining !== undefined ? Number(c.remaining) : Number(c.earnedDays || 0) - Number(c.usedDays || 0));
-    const availableCredits = (credits || []).filter((c) => remainingOf(c) > 0);
-    const totalAvailable = availableCredits.reduce((sum, c) => sum + remainingOf(c), 0);
-    if (!availableCredits.length || totalAvailable < days) {
+    const totalAvailable = (credits || []).reduce((sum, c) => sum + Math.max(0, remainingOf(c)), 0);
+
+    const pendingRows = await prismaClient.$queryRawUnsafe(
+      `SELECT COALESCE(SUM(totalDays), 0) AS pendingDays
+       FROM comp_off_leave_requests
+       WHERE employeeId = ? AND status = 'PENDING'`,
+      empId
+    );
+    const pendingDays = Number(pendingRows?.[0]?.pendingDays || 0);
+    const effectiveAvailable = Math.max(0, totalAvailable - pendingDays);
+    if (effectiveAvailable < days) {
       throw new AppError(
         AppErrorCodes.VALIDATION_ERROR,
-        totalAvailable <= 0
-          ? 'No comp-off days available to redeem.'
-          : 'Not enough comp-off days available.',
+        effectiveAvailable <= 0
+          ? 'No comp-off days available to apply.'
+          : `Not enough comp-off days available (${effectiveAvailable} remaining after pending requests).`,
         400
       );
     }
 
-    // Consume FIFO across one or more credits until requested days are covered.
-    let remainingToRedeem = days;
-    let lastResult = null;
-    for (const c of availableCredits) {
-      if (remainingToRedeem <= 0) break;
-      const take = Math.min(remainingToRedeem, remainingOf(c));
-      lastResult = await CompOffService.applyLeave(reqUser, {
-        creditId: c.id,
-        days: take,
-        note: reason ? `${reason} (${startDate || ''} to ${endDate || ''})` : `${startDate || ''} to ${endDate || ''}`.trim(),
-      });
-      remainingToRedeem = Math.round((remainingToRedeem - take) * 100) / 100;
-    }
-    const result = lastResult;
+    await prismaClient.$executeRawUnsafe(
+      `INSERT INTO comp_off_leave_requests
+         (employeeId, startDate, endDate, isHalfDay, totalDays, reason, status, createdAt, updatedAt)
+       VALUES (?, ?, ?, ?, ?, ?, 'PENDING', NOW(), NOW())`,
+      empId,
+      startKey,
+      endKey,
+      isHalfDay ? 1 : 0,
+      days,
+      reason || null
+    );
+    const inserted = await prismaClient.$queryRawUnsafe('SELECT LAST_INSERT_ID() AS id');
+    const id = Number(inserted?.[0]?.id || 0);
+    const result = {
+      id,
+      employeeId: empId,
+      startDate: startKey,
+      endDate: endKey,
+      isHalfDay: Boolean(isHalfDay),
+      totalDays: days,
+      reason: reason || null,
+      status: 'PENDING',
+    };
 
     // Notify the reporting manager + HR Admins that a comp-off day was
     // applied. Best-effort — a notification failure must not fail the
@@ -912,23 +934,53 @@ class CompOffService {
     return rows;
   }
 
+  static async ensureLeaveRequestsTable(prismaClient) {
+    if (CompOffService._leaveReqTableReady) return CompOffService._leaveReqTableReady;
+    CompOffService._leaveReqTableReady = prismaClient
+      .$executeRawUnsafe(
+        `CREATE TABLE IF NOT EXISTS comp_off_leave_requests (
+           id INT NOT NULL AUTO_INCREMENT,
+           employeeId INT NOT NULL,
+           startDate DATE NOT NULL,
+           endDate DATE NOT NULL,
+           isHalfDay TINYINT(1) NOT NULL DEFAULT 0,
+           totalDays DECIMAL(5,2) NOT NULL DEFAULT 1.00,
+           reason VARCHAR(500) DEFAULT NULL,
+           status VARCHAR(20) NOT NULL DEFAULT 'PENDING',
+           reviewedBy VARCHAR(191) DEFAULT NULL,
+           reviewedAt DATETIME(3) DEFAULT NULL,
+           reviewComment VARCHAR(255) DEFAULT NULL,
+           createdAt DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+           updatedAt DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
+           PRIMARY KEY (id),
+           KEY idx_colr_emp_status (employeeId, status)
+         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci`
+      )
+      .catch((err) => {
+        CompOffService._leaveReqTableReady = null;
+        throw err;
+      });
+    return CompOffService._leaveReqTableReady;
+  }
+
   static async getMyLeaveRequests(reqUser, { page = 1 } = {}) {
     const prismaClient = getPrisma();
+    await CompOffService.ensureLeaveRequestsTable(prismaClient);
     const empId = await resolveEmployeeId(prismaClient, reqUser, null);
     const safePage = Math.max(1, Number(page) || 1);
     const offset = (safePage - 1) * PAGE_SIZE;
 
     const [rows, countRows] = await Promise.all([
       prismaClient.$queryRawUnsafe(
-        `SELECT id, creditId, amount, note, createdAt
-         FROM comp_off_ledger
-         WHERE employeeId = ? AND type = 'USE'
+        `SELECT id, startDate, endDate, isHalfDay, totalDays, reason, status, reviewComment, reviewedAt, createdAt
+         FROM comp_off_leave_requests
+         WHERE employeeId = ?
          ORDER BY createdAt DESC
          LIMIT ${PAGE_SIZE} OFFSET ${offset}`,
         empId
       ),
       prismaClient.$queryRawUnsafe(
-        `SELECT COUNT(*) AS total FROM comp_off_ledger WHERE employeeId = ? AND type = 'USE'`,
+        `SELECT COUNT(*) AS total FROM comp_off_leave_requests WHERE employeeId = ?`,
         empId
       ),
     ]);
@@ -936,15 +988,15 @@ class CompOffService {
     const total = Number(countRows?.[0]?.total || 0);
     return {
       requests: (rows || []).map((r) => ({
-        id: String(r.id),
-        startDate: r.createdAt,
-        endDate: r.createdAt,
-        isHalfDay: Number(r.amount) === 0.5,
-        totalDays: Number(r.amount || 0),
-        reason: r.note || 'Comp-Off redeemed',
-        status: 'APPROVED',
-        reviewComment: null,
-        reviewedAt: r.createdAt,
+        id: Number(r.id),
+        startDate: r.startDate instanceof Date ? r.startDate.toISOString().slice(0, 10) : String(r.startDate).slice(0, 10),
+        endDate: r.endDate instanceof Date ? r.endDate.toISOString().slice(0, 10) : String(r.endDate).slice(0, 10),
+        isHalfDay: Boolean(r.isHalfDay),
+        totalDays: Number(r.totalDays || 0),
+        reason: r.reason || null,
+        status: r.status,
+        reviewComment: r.reviewComment || null,
+        reviewedAt: r.reviewedAt || null,
         createdAt: r.createdAt,
       })),
       pagination: {
@@ -954,6 +1006,126 @@ class CompOffService {
         pages: Math.ceil(total / PAGE_SIZE) || 1,
       },
     };
+  }
+
+  static async getPendingLeaveRequests(reqUser) {
+    if (!canAccessAll(reqUser)) {
+      throw new AppError(AppErrorCodes.FORBIDDEN, 'You cannot view pending comp-off leave requests.', 403);
+    }
+    const prismaClient = getPrisma();
+    await CompOffService.ensureLeaveRequestsTable(prismaClient);
+    const rows = await prismaClient.$queryRawUnsafe(
+      `SELECT r.id, r.employeeId, e.employeeCode, e.name AS employeeName,
+              r.startDate, r.endDate, r.isHalfDay, r.totalDays, r.reason, r.status,
+              r.reviewComment, r.reviewedAt, r.createdAt
+       FROM comp_off_leave_requests r
+       LEFT JOIN employees e ON e.id = r.employeeId
+       WHERE r.status = 'PENDING'
+       ORDER BY r.createdAt ASC`
+    );
+    return (rows || []).map((r) => ({
+      id: Number(r.id),
+      employeeId: Number(r.employeeId),
+      employeeCode: r.employeeCode || '',
+      employeeName: r.employeeName || '',
+      startDate: r.startDate instanceof Date ? r.startDate.toISOString().slice(0, 10) : String(r.startDate).slice(0, 10),
+      endDate: r.endDate instanceof Date ? r.endDate.toISOString().slice(0, 10) : String(r.endDate).slice(0, 10),
+      isHalfDay: Boolean(r.isHalfDay),
+      totalDays: Number(r.totalDays || 0),
+      reason: r.reason || null,
+      status: r.status,
+      reviewComment: r.reviewComment || null,
+      reviewedAt: r.reviewedAt || null,
+      createdAt: r.createdAt,
+    }));
+  }
+
+  static async reviewLeaveRequest(reqUser, id, action, reviewComment) {
+    if (!canAccessAll(reqUser)) {
+      throw new AppError(AppErrorCodes.FORBIDDEN, 'You cannot review comp-off leave requests.', 403);
+    }
+    const prismaClient = getPrisma();
+    await CompOffService.ensureLeaveRequestsTable(prismaClient);
+    const reqId = Number(id);
+    const rows = await prismaClient.$queryRawUnsafe(
+      `SELECT r.id, r.employeeId, r.startDate, r.endDate, r.isHalfDay, r.totalDays, r.reason, r.status, e.userId
+       FROM comp_off_leave_requests r
+       LEFT JOIN employees e ON e.id = r.employeeId
+       WHERE r.id = ? LIMIT 1`,
+      reqId
+    );
+    if (!rows || !rows.length) {
+      throw new AppError(AppErrorCodes.NOT_FOUND, 'Comp-off leave request not found.', 404);
+    }
+    const reqRow = rows[0];
+    if (reqRow.userId && Number(reqRow.userId) === Number(reqUser.id)) {
+      throw new AppError(AppErrorCodes.FORBIDDEN, 'You cannot review your own comp-off request.', 403);
+    }
+    if (reqRow.status !== 'PENDING') {
+      throw new AppError(AppErrorCodes.CONFLICT, `Comp-off request is already ${String(reqRow.status).toLowerCase()}.`, 409);
+    }
+
+    if (action === 'REJECT') {
+      if (!reviewComment || !String(reviewComment).trim()) {
+        throw new AppError(AppErrorCodes.VALIDATION_ERROR, 'A rejection reason is required.', 400);
+      }
+      await prismaClient.$executeRawUnsafe(
+        `UPDATE comp_off_leave_requests
+         SET status = 'REJECTED', reviewedBy = ?, reviewedAt = NOW(), reviewComment = ?, updatedAt = NOW()
+         WHERE id = ?`,
+        reqUser.role,
+        String(reviewComment).trim(),
+        reqId
+      );
+      return { id: reqId, status: 'REJECTED' };
+    }
+
+    // APPROVE: deduct FIFO from available non-expired credits.
+    const days = Number(reqRow.totalDays || 1);
+    const credits = await prismaClient.$queryRawUnsafe(
+      `SELECT id, earnedDays, usedDays, (earnedDays - usedDays) AS remaining
+       FROM comp_off_credits
+       WHERE employeeId = ? AND status IN ('AVAILABLE','PARTIALLY_USED') AND expiresAt >= CURDATE()
+       ORDER BY sourceDate ASC`,
+      Number(reqRow.employeeId)
+    );
+    const remainingOf = (c) => (c.remaining !== undefined ? Number(c.remaining) : Number(c.earnedDays || 0) - Number(c.usedDays || 0));
+    const availableCredits = (credits || []).filter((c) => remainingOf(c) > 0);
+    const totalAvailable = availableCredits.reduce((sum, c) => sum + remainingOf(c), 0);
+    if (totalAvailable < days) {
+      throw new AppError(AppErrorCodes.VALIDATION_ERROR, 'Not enough comp-off days available to approve this request.', 400);
+    }
+
+    const startStr = reqRow.startDate instanceof Date ? reqRow.startDate.toISOString().slice(0, 10) : String(reqRow.startDate).slice(0, 10);
+    const endStr = reqRow.endDate instanceof Date ? reqRow.endDate.toISOString().slice(0, 10) : String(reqRow.endDate).slice(0, 10);
+    const note = reqRow.reason ? `${reqRow.reason} (${startStr} to ${endStr})` : `Comp-Off (${startStr} to ${endStr})`;
+
+    let remainingToDeduct = days;
+    for (const c of availableCredits) {
+      if (remainingToDeduct <= 0) break;
+      const take = Math.min(remainingToDeduct, remainingOf(c));
+      const newUsed = Number(c.usedDays || 0) + take;
+      const newStatus = newUsed >= Number(c.earnedDays) ? 'USED' : 'PARTIALLY_USED';
+      await prismaClient.$executeRawUnsafe(
+        `UPDATE comp_off_credits SET usedDays = ?, status = ?, updatedAt = NOW() WHERE id = ?`,
+        newUsed,
+        newStatus,
+        c.id
+      );
+      await CompOffService._ledger(prismaClient, c.id, Number(reqRow.employeeId), 'USE', take, note);
+      remainingToDeduct = Math.round((remainingToDeduct - take) * 100) / 100;
+    }
+
+    await prismaClient.$executeRawUnsafe(
+      `UPDATE comp_off_leave_requests
+       SET status = 'APPROVED', reviewedBy = ?, reviewedAt = NOW(), reviewComment = ?, updatedAt = NOW()
+       WHERE id = ?`,
+      reqUser.role,
+      reviewComment ? String(reviewComment).trim() : null,
+      reqId
+    );
+    logger.info('Comp-off leave request approved', { reqId, employeeId: reqRow.employeeId, days, by: reqUser.id });
+    return { id: reqId, status: 'APPROVED' };
   }
 
   static async reviewCredit(reqUser, id, action, reason) {

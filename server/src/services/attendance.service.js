@@ -453,6 +453,29 @@ class AttendanceService {
       throw new AppError(AppErrorCodes.INVALID_INPUT, 'Punch-out must be after punch-in.', 400);
     }
 
+    const istNow = new Date(Date.now() + 5.5 * 3600 * 1000);
+    const todayKey = istNow.toISOString().slice(0, 10);
+    const nowHhmm = istNow.toISOString().slice(11, 16);
+    if (date > todayKey) {
+      throw new AppError(AppErrorCodes.INVALID_INPUT, 'Cannot apply attendance punch for a future date.', 400);
+    }
+    if (date === todayKey) {
+      if (punchIn > nowHhmm) {
+        throw new AppError(
+          AppErrorCodes.INVALID_INPUT,
+          `Punch-in time cannot be in the future (current time is ${nowHhmm} IST).`,
+          400
+        );
+      }
+      if (punchOut && punchOut > nowHhmm) {
+        throw new AppError(
+          AppErrorCodes.INVALID_INPUT,
+          `Punch-out time cannot be in the future (current time is ${nowHhmm} IST).`,
+          400
+        );
+      }
+    }
+
     // ---- WFH allocation path ---------------------------------------------
     // A standing allocation exempts the employee from device attendance: they
     // self-punch their day. Only TODAY is editable — previous and future

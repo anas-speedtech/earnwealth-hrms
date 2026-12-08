@@ -315,10 +315,34 @@ router.post('/compoff/leaves/:id/cancel', authenticate, async (req, res, next) =
 
 // ============ HR / ADMIN / SUPER_ADMIN ENDPOINTS ============
 
-// Get pending Comp-Off requests
+// Get pending Comp-Off requests (credits)
 router.get('/compoff/pending', authenticate, authorize(Role.SUPER_ADMIN, Role.HR_ADMIN), async (req, res, next) => {
   try {
     const result = await CompOffService.getPendingRequests(req.user);
+    res.json(result);
+  } catch (err) {
+    next(err);
+  }
+});
+
+// Get pending Comp-Off leave requests (HR view)
+router.get('/compoff/leaves/pending', authenticate, authorize(Role.SUPER_ADMIN, Role.HR_ADMIN), async (req, res, next) => {
+  try {
+    const result = await CompOffService.getPendingLeaveRequests(req.user);
+    res.json(result);
+  } catch (err) {
+    next(err);
+  }
+});
+
+// Review a Comp-Off leave request (HR view)
+router.post('/compoff/leaves/:id/review', authenticate, authorize(Role.SUPER_ADMIN, Role.HR_ADMIN), validateBody(z.object({
+  action: z.enum(['APPROVE', 'REJECT']),
+  reviewComment: z.string().optional().nullable(),
+})), async (req, res, next) => {
+  try {
+    const { action, reviewComment } = req.body;
+    const result = await CompOffService.reviewLeaveRequest(req.user, req.params.id, action, reviewComment);
     res.json(result);
   } catch (err) {
     next(err);
