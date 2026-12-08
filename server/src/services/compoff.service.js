@@ -810,13 +810,13 @@ class CompOffService {
       prismaClient.$queryRawUnsafe(
         `SELECT id, creditId, amount, note, createdAt
          FROM comp_off_ledger
-         WHERE employeeId = ? AND entryType = 'USE'
+         WHERE employeeId = ? AND type = 'USE'
          ORDER BY createdAt DESC
          LIMIT ${PAGE_SIZE} OFFSET ${offset}`,
         empId
       ),
       prismaClient.$queryRawUnsafe(
-        `SELECT COUNT(*) AS total FROM comp_off_ledger WHERE employeeId = ? AND entryType = 'USE'`,
+        `SELECT COUNT(*) AS total FROM comp_off_ledger WHERE employeeId = ? AND type = 'USE'`,
         empId
       ),
     ]);
