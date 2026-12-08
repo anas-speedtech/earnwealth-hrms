@@ -749,12 +749,21 @@ class CompOffService {
     } catch { /* best effort */ }
 
     // Determine requested days & enforce maximum 2 consecutive comp-off days.
+    const startKey = startDate ? String(startDate).slice(0, 10) : '';
+    const endKey = endDate ? String(endDate).slice(0, 10) : startKey;
+    if (isHalfDay && startKey && endKey && startKey !== endKey) {
+      throw new AppError(
+        AppErrorCodes.VALIDATION_ERROR,
+        'Half day comp-off can only be applied for a single date.',
+        400
+      );
+    }
     let days = 1;
     if (isHalfDay) {
       days = 0.5;
-    } else if (startDate && endDate) {
-      const s = new Date(`${String(startDate).slice(0, 10)}T00:00:00Z`);
-      const e = new Date(`${String(endDate).slice(0, 10)}T00:00:00Z`);
+    } else if (startKey && endKey) {
+      const s = new Date(`${startKey}T00:00:00Z`);
+      const e = new Date(`${endKey}T00:00:00Z`);
       if (!Number.isNaN(s.getTime()) && !Number.isNaN(e.getTime())) {
         if (e < s) {
           throw new AppError(AppErrorCodes.VALIDATION_ERROR, 'End date cannot be before start date.', 400);

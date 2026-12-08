@@ -48,6 +48,7 @@ export default function EmployeeCompOffPage() {
 
   const todayKey = new Date().toISOString().slice(0, 10);
   const availableDays = balance?.available ?? 0;
+  const isSingleDay = !applyForm.startDate || !applyForm.endDate || applyForm.startDate === applyForm.endDate;
 
   const handleApply = async () => {
     if (!applyForm.startDate || !applyForm.endDate) {
@@ -56,6 +57,10 @@ export default function EmployeeCompOffPage() {
     }
     if (applyForm.startDate > applyForm.endDate) {
       toast.error('End date cannot be before the start date.');
+      return;
+    }
+    if (applyForm.isHalfDay && applyForm.startDate !== applyForm.endDate) {
+      toast.error('Half day can only be applied for a single date.');
       return;
     }
     if (!applyForm.isHalfDay) {
@@ -148,7 +153,14 @@ export default function EmployeeCompOffPage() {
                       type="date"
                       value={applyForm.startDate}
                       min={todayKey}
-                      onChange={(e) => setApplyForm({ ...applyForm, startDate: e.target.value })}
+                      onChange={(e) => {
+                        const nextStart = e.target.value;
+                        setApplyForm((prev) => ({
+                          ...prev,
+                          startDate: nextStart,
+                          isHalfDay: prev.endDate && nextStart !== prev.endDate ? false : prev.isHalfDay,
+                        }));
+                      }}
                       className="w-full px-3 py-2 border border-slate-300 rounded-lg text-[13px] focus:outline-none focus:ring-2 focus:ring-cyan-500"
                     />
                   </div>
@@ -158,20 +170,29 @@ export default function EmployeeCompOffPage() {
                       type="date"
                       value={applyForm.endDate}
                       min={applyForm.startDate || todayKey}
-                      onChange={(e) => setApplyForm({ ...applyForm, endDate: e.target.value })}
+                      onChange={(e) => {
+                        const nextEnd = e.target.value;
+                        setApplyForm((prev) => ({
+                          ...prev,
+                          endDate: nextEnd,
+                          isHalfDay: prev.startDate && nextEnd !== prev.startDate ? false : prev.isHalfDay,
+                        }));
+                      }}
                       className="w-full px-3 py-2 border border-slate-300 rounded-lg text-[13px] focus:outline-none focus:ring-2 focus:ring-cyan-500"
                     />
                   </div>
                 </div>
 
-                <label className="flex items-center gap-2 text-[13px] text-slate-700">
+                <label className={`flex items-center gap-2 text-[13px] ${isSingleDay ? 'text-slate-700' : 'text-slate-400 cursor-not-allowed'}`}>
                   <input
                     type="checkbox"
-                    checked={applyForm.isHalfDay}
+                    checked={isSingleDay && applyForm.isHalfDay}
+                    disabled={!isSingleDay}
                     onChange={(e) => setApplyForm({ ...applyForm, isHalfDay: e.target.checked })}
-                    className="h-4 w-4 rounded accent-cyan-600"
+                    className="h-4 w-4 rounded accent-cyan-600 disabled:opacity-50"
                   />
                   Half day
+                  {!isSingleDay && <span className="text-[11px] text-slate-400">(single day only)</span>}
                 </label>
 
                 <div>
@@ -187,7 +208,7 @@ export default function EmployeeCompOffPage() {
 
                 <button
                   onClick={handleApply}
-                  disabled={applying || availableDays < 1}
+                  disabled={applying || availableDays < 0.5}
                   className="rounded-xl bg-cyan-600 px-4 py-2.5 text-[13px] font-semibold text-white transition-colors hover:bg-cyan-700 disabled:opacity-50"
                 >
                   {applying ? 'Applying…' : 'Apply Comp-Off'}
