@@ -127,11 +127,14 @@ class AttendanceService {
     );
 
     const nextMonthStart = new Date(Date.UTC(yearNum, monthNum, 1));
-    // WFH requests are keyed directly by employees.id.
+    // WFH requests are keyed directly by employees.id and stored as IST
+    // midnight (T00:00:00+05:30 = 18:30:00Z previous UTC day).
+    const wfhRangeStart = new Date(monthStart.getTime() - 5.5 * 3600 * 1000);
+    const wfhRangeEnd = new Date(nextMonthStart.getTime() - 5.5 * 3600 * 1000);
     const wfhRows = await prisma.$queryRawUnsafe(
       `SELECT employeeId, requestDate FROM wfh_requests
        WHERE status = 'APPROVED' AND requestDate >= ? AND requestDate < ?${employeeId != null ? ' AND employeeId = ?' : ''}`,
-      ...(employeeId != null ? [monthStart, nextMonthStart, employeeId] : [monthStart, nextMonthStart])
+      ...(employeeId != null ? [wfhRangeStart, wfhRangeEnd, employeeId] : [wfhRangeStart, wfhRangeEnd])
     ).catch(() => []);
     // The existing Comp-Off module records redemptions in its ledger. Until a
     // requested leave-date field is introduced, its USE date is the coverage
@@ -173,10 +176,11 @@ class AttendanceService {
       }
     }
 
-    const mapCoveredDays = (rows, field) => {
+    const mapCoveredDays = (rows, field, shiftIst = false) => {
       const result = new Map();
       for (const row of rows) {
-        const date = new Date(row[field]);
+        const raw = new Date(row[field]);
+        const date = shiftIst ? new Date(raw.getTime() + 5.5 * 3600 * 1000) : raw;
         if (date.getUTCFullYear() !== yearNum || date.getUTCMonth() + 1 !== monthNum) continue;
         const key = String(row.employeeId);
         if (!result.has(key)) result.set(key, new Set());
@@ -184,8 +188,8 @@ class AttendanceService {
       }
       return result;
     };
-    const wfhDays = mapCoveredDays(wfhRows, 'requestDate');
-    const compOffDays = mapCoveredDays(compOffRows, 'createdAt');
+    const wfhDays = mapCoveredDays(wfhRows, 'requestDate', true);
+    const compOffDays = mapCoveredDays(compOffRows, 'createdAt', false);
 
     // employeeId -> day -> { firstIn, lastOut }
     const byEmpDay = new Map();
@@ -486,7 +490,7 @@ class AttendanceService {
       // wfh_requests covers a single day (requestDate) — the live table has no
       // endDate column, so only an exact date match counts as approved WFH.
       const wfh = await prisma.$queryRawUnsafe(
-        "SELECT id FROM wfh_requests WHERE employeeId = ? AND status = 'APPROVED' AND requestDate = ? LIMIT 1",
+        "SELECT id FROM wfh_requests WHERE employeeId = ? AND status = 'APPROVED' AND DATE(DATE_ADD(requestDate, INTERVAL 330 MINUTE)) = ? LIMIT 1",
         profileId,
         date
       );
@@ -590,7 +594,7 @@ class AttendanceService {
     const wfhAllocated = await WFHAllocationService.isActiveFor(prisma, profileId);
     if (!wfhAllocated) {
       const approvedToday = await prisma.$queryRawUnsafe(
-        "SELECT id FROM wfh_requests WHERE employeeId = ? AND status = 'APPROVED' AND requestDate = ? LIMIT 1",
+        "SELECT id FROM wfh_requests WHERE employeeId = ? AND status = 'APPROVED' AND DATE(DATE_ADD(requestDate, INTERVAL 330 MINUTE)) = ? LIMIT 1",
         profileId,
         todayKey
       );
@@ -644,18 +648,22 @@ class AttendanceService {
     const monthStart = new Date(Date.UTC(yearNum, monthNum - 1, 1));
     const monthEnd = new Date(Date.UTC(yearNum, monthNum, 1) - 1);
 
-    // Approved WFH days in the month. A WFH request is a single day
-    // (requestDate) — there is no end date on the live table.
+    // Approved WFH days in the month. Stored as IST midnight (18:30:00Z
+    // previous day), so shift by +5.5h when extracting month/day.
+    const wfhRangeStart = new Date(monthStart.getTime() - 5.5 * 3600 * 1000);
+    const wfhRangeEnd = new Date(Date.UTC(yearNum, monthNum, 1) - 5.5 * 3600 * 1000);
     const wfhRows = await prisma.$queryRawUnsafe(
       `SELECT requestDate FROM wfh_requests
        WHERE employeeId = ? AND status = 'APPROVED' AND requestDate >= ? AND requestDate < ?`,
       profileId,
-      monthStart,
-      monthEnd
+      wfhRangeStart,
+      wfhRangeEnd
     );
     const wfhDays = new Set();
     for (const w of wfhRows || []) {
-      const dayNum = new Date(w.requestDate).getUTCDate();
+      const ist = new Date(new Date(w.requestDate).getTime() + 5.5 * 3600 * 1000);
+      if (ist.getUTCFullYear() !== yearNum || ist.getUTCMonth() + 1 !== monthNum) continue;
+      const dayNum = ist.getUTCDate();
       if (dayNum >= 1 && dayNum <= daysInMonth) wfhDays.add(dayNum);
     }
 

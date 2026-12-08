@@ -118,6 +118,13 @@ class CompOffService {
     const prismaClient = getPrisma();
     const empId = await resolveEmployeeId(prismaClient, reqUser, employeeId);
 
+    // Auto-credit any earned off-day attendance / approved off-day WFH
+    // within the active validity window before reading totals.
+    try {
+      const policy = await CompOffService.getPolicy(reqUser);
+      await CompOffService.syncEmployeeOffDayCredits(prismaClient, empId, policy);
+    } catch { /* best effort — unit tests may mock only $queryRawUnsafe */ }
+
     // Auto-lapse any credits past their 3-month validity window (FIFO expiry).
     try {
       await prismaClient.$executeRawUnsafe(
@@ -216,6 +223,101 @@ class CompOffService {
    * 20261126000000; the catch degrades to an empty set on databases where
    * it is missing so the sweep keeps working.
    */
+  static async syncEmployeeOffDayCredits(prismaClient, empId, policy) {
+    const cap = Number(policy?.maxDaysPerMonth) || 0;
+    const expiryMonths = Number(policy?.expiryMonths) || 3;
+
+    const istNow = new Date(Date.now() + 5.5 * 3600 * 1000);
+    const rangeEnd = istNow.toISOString().slice(0, 10);
+    const startDt = new Date(istNow);
+    startDt.setUTCMonth(startDt.getUTCMonth() - expiryMonths);
+    const rangeStart = startDt.toISOString().slice(0, 10);
+
+    const holidays = await holidayDateSet(prismaClient, rangeStart, `${rangeEnd}T23:59:59`);
+    const satRows = await prismaClient
+      .$queryRawUnsafe('SELECT worksSaturday FROM employees WHERE id = ? LIMIT 1', empId)
+      .catch(() => []);
+    const worksSaturday = Boolean(satRows?.[0]?.worksSaturday);
+
+    const punchRows = await prismaClient
+      .$queryRawUnsafe(
+        `SELECT DISTINCT CAST(DATE(punchTime) AS CHAR) AS day
+         FROM attendance_logs
+         WHERE employeeId = ? AND DATE(punchTime) >= ? AND DATE(punchTime) <= ?`,
+        empId,
+        rangeStart,
+        rangeEnd
+      )
+      .catch(() => []);
+
+    const wfhRows = await prismaClient
+      .$queryRawUnsafe(
+        `SELECT CAST(DATE(DATE_ADD(requestDate, INTERVAL 330 MINUTE)) AS CHAR) AS day, isHalfDay
+         FROM wfh_requests
+         WHERE employeeId = ? AND status = 'APPROVED'
+           AND DATE(DATE_ADD(requestDate, INTERVAL 330 MINUTE)) >= ?
+           AND DATE(DATE_ADD(requestDate, INTERVAL 330 MINUTE)) <= ?`,
+        empId,
+        rangeStart,
+        rangeEnd
+      )
+      .catch(() => []);
+
+    // Combine off-day candidates (punch = 1 day, WFH = 0.5 or 1 day).
+    const candidates = new Map();
+    for (const r of punchRows || []) {
+      const day = String(r.day || '').slice(0, 10);
+      if (day) candidates.set(day, { days: 1, reason: 'Auto: worked on a weekly off / holiday' });
+    }
+    for (const w of wfhRows || []) {
+      const day = String(w.day || '').slice(0, 10);
+      if (!day || candidates.has(day)) continue;
+      const earned = Boolean(w.isHalfDay) ? 0.5 : 1;
+      candidates.set(day, { days: earned, reason: 'Auto: approved WFH on a weekly off / holiday' });
+    }
+
+    const sortedDays = Array.from(candidates.keys()).sort();
+    for (const day of sortedDays) {
+      if (!CompOffService.isOffDayISO(day, holidays)) continue;
+      if (worksSaturday && CompOffService.isSaturdayISO(day) && !holidays.has(day)) continue;
+
+      const exists = await prismaClient.$queryRawUnsafe(
+        'SELECT id FROM comp_off_credits WHERE employeeId = ? AND sourceDate = ? LIMIT 1',
+        empId,
+        day
+      );
+      if (exists && exists.length) continue;
+
+      if (cap > 0) {
+        const inMonth = await prismaClient.$queryRawUnsafe(
+          `SELECT COUNT(*) AS n FROM comp_off_credits
+           WHERE employeeId = ? AND DATE_FORMAT(sourceDate, '%Y-%m') = ?`,
+          empId,
+          day.slice(0, 7)
+        );
+        if (Number(inMonth?.[0]?.n || 0) >= cap) continue;
+      }
+
+      const { days, reason } = candidates.get(day);
+      const src = new Date(`${day}T00:00:00Z`);
+      src.setUTCMonth(src.getUTCMonth() + expiryMonths);
+      const expiresAt = src.toISOString().slice(0, 10);
+      const id = crypto.randomUUID();
+      await prismaClient.$executeRawUnsafe(
+        `INSERT INTO comp_off_credits
+           (id, employeeId, sourceDate, earnedDays, usedDays, status, expiresAt, reason, createdAt, updatedAt)
+         VALUES (?, ?, ?, ?, 0, 'AVAILABLE', ?, ?, NOW(), NOW())`,
+        id,
+        empId,
+        day,
+        days,
+        expiresAt,
+        reason
+      );
+      await CompOffService._ledger(prismaClient, id, empId, 'EARN', days, reason);
+    }
+  }
+
   static async saturdayWorkIds(prismaClient) {
     const rows = await prismaClient.$queryRawUnsafe(
       'SELECT id FROM employees WHERE worksSaturday = 1',
@@ -237,10 +339,11 @@ class CompOffService {
     const cap = Number(policy.maxDaysPerMonth) || 0; // 0 = no monthly cap
     const expiryMonths = Number(policy.expiryMonths) || 3;
 
-    // Default window: last 12 months, so a bare call still does useful work.
-    const now = new Date();
-    const rangeStart = startDate || `${now.getFullYear() - 1}-01-01`;
-    const rangeEnd = endDate || `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-01`;
+    // Default window: last 12 months through today (IST), so current-month
+    // off-day punches/WFH are included.
+    const istNow = new Date(Date.now() + 5.5 * 3600 * 1000);
+    const rangeStart = startDate || `${istNow.getUTCFullYear() - 1}-01-01`;
+    const rangeEnd = endDate || istNow.toISOString().slice(0, 10);
 
     const holidays = await holidayDateSet(prismaClient, rangeStart, rangeEnd);
     // Saturday-working employees: their Saturdays are working days, not

@@ -252,10 +252,10 @@ export default function EmployeeAttendancePage() {
                   {/* The label columns are redundant on a personal calendar
                       (it's always your own row) — hide them on phones to
                       give the days more width; desktop keeps them sticky. */}
-                  <th className="sticky left-0 z-10 hidden border-r border-slate-100 bg-white px-3 py-2.5 text-left text-[11px] font-semibold uppercase tracking-wide text-slate-400 md:table-cell">
+                  <th className="sticky left-0 z-20 hidden w-[5.5rem] min-w-[5.5rem] whitespace-nowrap border-r border-slate-100 bg-white px-3 py-2.5 text-left text-[11px] font-semibold uppercase tracking-wide text-slate-400 md:table-cell">
                     Emp Code
                   </th>
-                  <th className="sticky left-[4.75rem] z-10 hidden border-r border-slate-100 bg-white px-3 py-2.5 text-left text-[11px] font-semibold uppercase tracking-wide text-slate-400 md:table-cell">
+                  <th className="sticky left-[5.5rem] z-20 hidden min-w-[11rem] whitespace-nowrap border-r border-slate-100 bg-white px-3 py-2.5 text-left text-[11px] font-semibold uppercase tracking-wide text-slate-400 md:table-cell">
                     Emp Name
                   </th>
                   {dayNumbers.map((d) => {
@@ -270,10 +270,10 @@ export default function EmployeeAttendancePage() {
               </thead>
               <tbody>
                 <tr className="border-t border-slate-100">
-                  <td className="sticky left-0 z-10 border-r border-slate-100 bg-white px-3 py-2 font-medium text-slate-700">
+                  <td className="sticky left-0 z-20 w-[5.5rem] min-w-[5.5rem] whitespace-nowrap border-r border-slate-100 bg-white px-3 py-2 font-medium text-slate-700">
                     {matrix.employee.employeeCode}
                   </td>
-                  <td className="sticky left-[4.75rem] z-10 border-r border-slate-100 bg-white px-3 py-2 text-slate-600">
+                  <td className="sticky left-[5.5rem] z-20 min-w-[11rem] whitespace-nowrap border-r border-slate-100 bg-white px-3 py-2 text-slate-600">
                     {matrix.employee.name || user?.email}
                   </td>
                   {matrix.days.map((cell) => (
@@ -500,9 +500,9 @@ function renderDayCell(cell: MyMatrixDay, onOpen: () => void) {
             <span className="text-[10px] text-cyan-600">{cell.out || '—'}</span>
           </>
         ) : (
-          <span className="flex flex-col items-center text-cyan-600">
-            <Pencil size={11} />
-            <span className="text-[9px] font-medium">Apply</span>
+          <span className="flex flex-col items-center text-cyan-700">
+            <Pencil size={10} />
+            <span className="text-[9px] font-semibold">{cell.wfh ? 'WFH' : 'Apply'}</span>
           </span>
         )}
       </button>
@@ -513,12 +513,15 @@ function renderDayCell(cell: MyMatrixDay, onOpen: () => void) {
   // is not today (previous / future stay locked) — show stored times muted.
   if (cell.hasPunch && (cell.locked || cell.wfhAllocated)) {
     const allocatedReadOnly = Boolean(cell.wfhAllocated);
+    const isHalf = cell.status === 'FHDL' || cell.status === 'SHDL';
     const tone =
       !allocatedReadOnly && cell.status === 'P'
-        ? 'border-emerald-200 bg-emerald-50'
-        : !allocatedReadOnly && (cell.status === 'FHDL' || cell.status === 'SHDL')
-          ? 'border-orange-200 bg-orange-50'
-          : 'border-slate-200 bg-slate-50';
+        ? 'border-emerald-300 bg-emerald-100 text-emerald-900'
+        : !allocatedReadOnly && cell.status === 'SHDL'
+          ? 'border-amber-300 bg-amber-100 text-amber-900'
+          : !allocatedReadOnly && isHalf
+            ? 'border-orange-300 bg-orange-100 text-orange-900'
+            : 'border-slate-200 bg-slate-50 text-slate-700';
     return (
       <button
         type="button"
@@ -526,11 +529,16 @@ function renderDayCell(cell: MyMatrixDay, onOpen: () => void) {
         title={cell.locked && !allocatedReadOnly ? 'Locked — device attendance. Click to view.' : allocatedReadOnly ? 'Locked — only today can be edited. Click to view.' : 'Click to view.'}
         className={`${base} ${tone} hover:ring-2 hover:ring-cyan-400/30`}
       >
-        <span className={`flex items-center gap-0.5 text-[10px] font-semibold ${allocatedReadOnly ? 'text-slate-500' : 'text-slate-700'}`}>
-          {cell.locked && <Lock size={9} className="text-slate-400" />}
+        <span className={`flex items-center gap-0.5 text-[10px] font-semibold ${allocatedReadOnly ? 'text-slate-500' : ''}`}>
+          {cell.locked && <Lock size={8} className="opacity-60" />}
           {cell.in}
         </span>
-        <span className="text-[10px] text-slate-500">{cell.out || '—'}</span>
+        <span className="text-[10px] opacity-80">{cell.out || '—'}</span>
+        {!allocatedReadOnly && isHalf && (
+          <span className="rounded-sm bg-white/60 px-1 text-[8px] font-semibold leading-tight">
+            {cell.status}
+          </span>
+        )}
       </button>
     );
   }
