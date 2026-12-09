@@ -435,6 +435,33 @@ export default function HRPayrollPage() {
     }
   };
 
+  const [bulkRecalcBusy, setBulkRecalcBusy] = useState(false);
+  const handleBulkRecalcDrafts = async () => {
+    const drafts = payrollRecords.filter((r) => r.status === 'DRAFT' && !r.lockedAt);
+    if (drafts.length === 0) {
+      toast('No unlocked DRAFT records to recalculate.');
+      return;
+    }
+    setBulkRecalcBusy(true);
+    let ok = 0;
+    let fail = 0;
+    try {
+      for (const r of drafts) {
+        try {
+          await payrollService.recalculateDraftPayroll(r.id);
+          ok += 1;
+        } catch {
+          fail += 1;
+        }
+      }
+      if (ok > 0) toast.success(`Recalculated ${ok} draft record(s).`);
+      if (fail > 0) toast.error(`${fail} draft record(s) failed to recalculate.`);
+      fetchPayrollRecords();
+    } finally {
+      setBulkRecalcBusy(false);
+    }
+  };
+
   // Submit payroll for approval
   const handleSubmit = async (payrollId: string) => {
     setSubmittingId(payrollId);
@@ -1535,6 +1562,16 @@ export default function HRPayrollPage() {
                   >
                     Create All Active
                   </button>
+                  {payrollRecords.some((r) => r.status === 'DRAFT' && !r.lockedAt) && (
+                    <button
+                      onClick={handleBulkRecalcDrafts}
+                      disabled={bulkRecalcBusy}
+                      className="px-4 py-2 border border-slate-300 bg-white text-slate-700 text-[13px] rounded-lg hover:bg-slate-50 disabled:opacity-50"
+                      title="Recalculate all unlocked DRAFT records using the latest attendance and salary rules"
+                    >
+                      {bulkRecalcBusy ? 'Recalculating…' : 'Recalc All Drafts'}
+                    </button>
+                  )}
                   {/* Period-level lock — only enabled when the period is APPROVED */}
                   {currentPeriod && currentPeriod.status === 'APPROVED' && !currentPeriod.lockedAt && (
                     <button
@@ -1795,7 +1832,7 @@ export default function HRPayrollPage() {
                   </div>
                   <div className="p-4 overflow-y-auto" style={{ maxHeight: '48vh' }}>
                     {(() => {
-                      const snap = (detailRecord as unknown as {
+                      const snap = detailRecord.attendanceSummary ?? (detailRecord as unknown as {
                         inputSnapshot?: {
                           workingDays?: number | null;
                           presentDays?: number | null;
