@@ -1794,6 +1794,61 @@ export default function HRPayrollPage() {
                     </div>
                   </div>
                   <div className="p-4 overflow-y-auto" style={{ maxHeight: '48vh' }}>
+                    {(() => {
+                      const snap = (detailRecord as unknown as {
+                        inputSnapshot?: {
+                          workingDays?: number | null;
+                          presentDays?: number | null;
+                          lopDays?: number | null;
+                          prorationFactor?: number | null;
+                        } | null;
+                      }).inputSnapshot;
+                      const workingDays = Number(snap?.workingDays ?? 0);
+                      const presentDays = Number(snap?.presentDays ?? 0);
+                      const lopDays = Number(snap?.lopDays ?? 0);
+                      const factor = Number(snap?.prorationFactor ?? 1);
+                      const proratedEarnings = detailComponents
+                        .filter((c) => c.type === 'EARNING')
+                        .reduce((s, c) => s + Number(c.amount), 0);
+                      const fullGross = factor > 0 && factor < 1
+                        ? Math.round(proratedEarnings / factor)
+                        : proratedEarnings;
+                      const lwpDeduction = factor > 0 && factor < 1
+                        ? Math.max(0, Math.round(fullGross - proratedEarnings))
+                        : 0;
+                      if (!workingDays && !lopDays) return null;
+                      return (
+                        <div className={`mb-3 rounded-lg border px-3.5 py-2.5 text-[12px] ${
+                          lopDays > 0
+                            ? 'border-amber-200 bg-amber-50/70 text-amber-950'
+                            : 'border-slate-200 bg-white text-slate-700'
+                        }`}>
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span>
+                              Paid Days: <strong>{presentDays}/{workingDays}</strong>
+                              {lopDays > 0 && (
+                                <span className="ml-3 text-red-700">
+                                  LWP: <strong>{lopDays} day(s)</strong>
+                                </span>
+                              )}
+                            </span>
+                            {lopDays > 0 && factor > 0 && factor < 1 && (
+                              <span className="text-red-700 font-medium">
+                                LWP Deduction: −{formatCurrency(lwpDeduction)}
+                                <span className="ml-1 font-normal text-slate-600">
+                                  (Full Gross {formatCurrency(fullGross)} − Prorated {formatCurrency(proratedEarnings)})
+                                </span>
+                              </span>
+                            )}
+                            {lopDays > 0 && factor === 0 && (
+                              <span className="text-red-700 font-medium">
+                                100% LWP Deduction (0/{workingDays} paid days)
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })()}
                     {detailComponents.length === 0 ? (
                       <p className="text-[13px] text-slate-500">No components for this record.</p>
                     ) : (

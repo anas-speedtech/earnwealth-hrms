@@ -152,12 +152,23 @@ class CompOffService {
 
     const earned = Number(rows[0].totalEarned || 0);
     const used = Number(rows[0].totalUsed || 0);
-    // With the credits-based model there is no separate "adjustment" bucket;
-    // the field is kept only for response-shape compatibility.
     const adjusted = 0;
-    const available = earned - used;
 
-    return { employeeId: empId, totalEarned: earned, totalUsed: used, totalAdjusted: adjusted, available };
+    let pendingDays = 0;
+    try {
+      await CompOffService.ensureLeaveRequestsTable(prismaClient);
+      const pendingRows = await prismaClient.$queryRawUnsafe(
+        `SELECT COALESCE(SUM(totalDays), 0) AS pendingDays
+         FROM comp_off_leave_requests
+         WHERE employeeId = ? AND status = 'PENDING'`,
+        empId
+      );
+      pendingDays = Number(pendingRows?.[0]?.pendingDays || 0);
+    } catch { /* best effort */ }
+
+    const available = Math.max(0, Math.round((earned - used - pendingDays) * 100) / 100);
+
+    return { employeeId: empId, totalEarned: earned, totalUsed: used, totalAdjusted: adjusted, pending: pendingDays, available };
   }
 
   static async getEligibleDates(reqUser, { month, year } = {}) {

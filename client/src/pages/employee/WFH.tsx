@@ -169,7 +169,7 @@ export default function EmployeeWFHPage() {
       onLogout={logout}
     >
       <Header title="Work From Home" subtitle="Request and manage WFH days" />
-      <div className="p-8 max-w-3xl">
+      <div className="p-6 max-w-6xl">
         {/* Request Button */}
         {!showForm && (
           <button
@@ -316,8 +316,8 @@ export default function EmployeeWFHPage() {
           </div>
         )}
 
-        {/* Requests List */}
-        <div className="bg-white rounded-xl border border-slate-200">
+        {/* Requests List (Tabular) */}
+        <div className="bg-white rounded-xl border border-slate-200 overflow-hidden">
           <div className="px-6 py-4 border-b border-slate-200">
             <h3 className="text-[15px] font-semibold text-slate-900">My WFH Requests</h3>
           </div>
@@ -326,29 +326,50 @@ export default function EmployeeWFHPage() {
           ) : requests.length === 0 ? (
             <div className="p-8 text-center text-slate-500">No WFH requests yet.</div>
           ) : (
-            <div className="divide-y divide-slate-200">
-              {requests.map((req) => (
-                <div key={req.id} className="px-6 py-4 flex items-center justify-between">
-                  <div>
-                    <p className="font-medium text-slate-900">
-                      {formatDate(req.requestDate)}
-                      <span className="ml-2 rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-600">
-                        {req.isHalfDay ? 'Half Day (0.5)' : 'Full Day (1.0)'}
-                      </span>
-                    </p>
-                    <p className="text-[13px] text-slate-500 mt-1 line-clamp-1">{req.reason}</p>
-                    <div className="mt-2">{getStatusBadge(req.status)}</div>
-                  </div>
-                  {req.status === 'PENDING' && (
-                    <button
-                      onClick={() => handleCancel(req.id)}
-                      className="text-[13px] text-red-600 hover:text-red-700 font-medium"
-                    >
-                      Cancel
-                    </button>
-                  )}
-                </div>
-              ))}
+            <div className="overflow-x-auto">
+              <table className="w-full text-sm">
+                <thead className="bg-slate-50 text-left">
+                  <tr>
+                    <th className="px-6 py-3 text-[11px] font-semibold uppercase tracking-wide text-slate-400">Date</th>
+                    <th className="px-6 py-3 text-[11px] font-semibold uppercase tracking-wide text-slate-400">Duration</th>
+                    <th className="px-6 py-3 text-[11px] font-semibold uppercase tracking-wide text-slate-400">Reason</th>
+                    <th className="px-6 py-3 text-[11px] font-semibold uppercase tracking-wide text-slate-400">Status</th>
+                    <th className="px-6 py-3 text-right text-[11px] font-semibold uppercase tracking-wide text-slate-400">Action</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {requests.map((req) => (
+                    <tr key={req.id} className="hover:bg-slate-50/60 transition">
+                      <td className="px-6 py-3.5 font-medium text-slate-900 whitespace-nowrap">
+                        {formatDate(req.requestDate)}
+                      </td>
+                      <td className="px-6 py-3.5 whitespace-nowrap">
+                        <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-[11px] font-medium text-slate-600">
+                          {req.isHalfDay ? 'Half Day (0.5)' : 'Full Day (1.0)'}
+                        </span>
+                      </td>
+                      <td className="px-6 py-3.5 text-[13px] text-slate-600 max-w-md">
+                        {req.reason}
+                      </td>
+                      <td className="px-6 py-3.5 whitespace-nowrap">
+                        {getStatusBadge(req.status)}
+                      </td>
+                      <td className="px-6 py-3.5 text-right whitespace-nowrap">
+                        {req.status === 'PENDING' ? (
+                          <button
+                            onClick={() => handleCancel(req.id)}
+                            className="text-[13px] text-red-600 hover:text-red-700 font-medium"
+                          >
+                            Cancel
+                          </button>
+                        ) : (
+                          <span className="text-xs text-slate-400">—</span>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
             </div>
           )}
         </div>

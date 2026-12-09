@@ -4,13 +4,12 @@ import Header from '../../components/layout/Header';
 import { useAuth } from '../../contexts/AuthContext';
 import { leaveService, LeaveBalanceItem } from '../../services/leave.service';
 
-// Regular leave types to display: Privilege Leave (PL), Casual Leave (CL), Paid Leave (EL).
+// Regular leave types to display: Privilege Leave (PL) and Sick Leave (SL).
 // Filter by the `code` field returned by the backend API (not `leaveTypeCode` which doesn't exist).
-const REGULAR_LEAVE_CODES = ['PL', 'CL', 'EL'];
+const REGULAR_LEAVE_CODES = ['PL', 'SL'];
 const LEAVE_DISPLAY_NAMES: Record<string, string> = {
   PL: 'Privilege Leave',
-  CL: 'Casual Leave',
-  EL: 'Paid Leave',
+  SL: 'Sick Leave',
 };
 
 export default function EmployeeLeaveBalancesPage() {
@@ -118,7 +117,7 @@ export default function EmployeeLeaveBalancesPage() {
                   </thead>
                   <tbody className="text-slate-700">
                     <tr className="border-t border-slate-200">
-                      <td className="px-4 py-2 font-medium">Privilege / Casual / Paid</td>
+                      <td className="px-4 py-2 font-medium">Privilege / Sick Leave</td>
                       <td className="px-4 py-2 text-right">{totals.allocated.toFixed(2)}</td>
                       <td className="px-4 py-2 text-right">{totals.used.toFixed(2)}</td>
                       <td className="px-4 py-2 text-right font-semibold">{totals.available.toFixed(2)}</td>

@@ -56,6 +56,9 @@ export default function EmployeeApplyLeavePage() {
     if (form.startDate && form.endDate && form.startDate > form.endDate) {
       newErrors.endDate = 'End date cannot be before start date.';
     }
+    if (form.isHalfDay && form.startDate && form.endDate && form.startDate !== form.endDate) {
+      newErrors.endDate = 'Half-day leave can only be applied for a single date.';
+    }
     if (form.isHalfDay && !form.halfDayPeriod) {
       newErrors.halfDayPeriod = 'Select a half-day period.';
     }
@@ -113,6 +116,7 @@ export default function EmployeeApplyLeavePage() {
 
   const selectedBalance = balances.find((b) => b.leaveTypeId === form.leaveTypeId);
   const selectedType = leaveTypes.find((lt) => lt.id === form.leaveTypeId);
+  const isSingleDay = !form.startDate || !form.endDate || form.startDate === form.endDate;
 
   const minDate = today;
 
@@ -179,7 +183,12 @@ export default function EmployeeApplyLeavePage() {
                     value={form.startDate}
                     min={minDate}
                     onChange={(e) => {
-                      setForm({ ...form, startDate: e.target.value });
+                      const nextStart = e.target.value;
+                      setForm((prev) => ({
+                        ...prev,
+                        startDate: nextStart,
+                        isHalfDay: prev.endDate && nextStart !== prev.endDate ? false : prev.isHalfDay,
+                      }));
                       if (errors.startDate) setErrors((prev) => ({ ...prev, startDate: undefined }));
                     }}
                     className={`w-full px-3 py-2 border rounded-lg text-[13px] focus:outline-none focus:ring-2 focus:ring-cyan-500 ${
@@ -196,7 +205,12 @@ export default function EmployeeApplyLeavePage() {
                     value={form.endDate}
                     min={form.startDate || minDate}
                     onChange={(e) => {
-                      setForm({ ...form, endDate: e.target.value });
+                      const nextEnd = e.target.value;
+                      setForm((prev) => ({
+                        ...prev,
+                        endDate: nextEnd,
+                        isHalfDay: prev.startDate && nextEnd !== prev.startDate ? false : prev.isHalfDay,
+                      }));
                       if (errors.endDate) setErrors((prev) => ({ ...prev, endDate: undefined }));
                     }}
                     className={`w-full px-3 py-2 border rounded-lg text-[13px] focus:outline-none focus:ring-2 focus:ring-cyan-500 ${
@@ -210,16 +224,20 @@ export default function EmployeeApplyLeavePage() {
 
               {selectedType?.isHalfDayAllowed && (
                 <div className="mb-5">
-                  <label className="flex items-center gap-2 mb-2">
+                  <label className={`flex items-center gap-2 mb-2 ${isSingleDay ? '' : 'opacity-50 cursor-not-allowed'}`}>
                     <input
                       type="checkbox"
-                      checked={form.isHalfDay}
+                      checked={isSingleDay && form.isHalfDay}
+                      disabled={!isSingleDay}
                       onChange={(e) => setForm({ ...form, isHalfDay: e.target.checked })}
                       className="rounded border-slate-300 text-cyan-600 focus:ring-cyan-500"
                     />
-                    <span className="text-[13px] text-slate-700">Half-day leave</span>
+                    <span className="text-[13px] text-slate-700">
+                      Half-day leave
+                      {!isSingleDay && <span className="ml-1.5 text-[11px] text-slate-400">(single day only)</span>}
+                    </span>
                   </label>
-                  {form.isHalfDay && (
+                  {isSingleDay && form.isHalfDay && (
                     <div className="ml-6">
                       <select
                         value={form.halfDayPeriod}

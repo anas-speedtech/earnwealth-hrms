@@ -4013,16 +4013,20 @@ class PayrollService {
         || (day.status === 'WFH' && day.wfhHalfDay)
         || (day.status === 'CO' && day.compOffHalfDay)
     ).length;
-    const lop = Math.max(0, working.length - present - paidLeave);
-    const prorationFactor = working.length > 0 ? Math.min(1, Math.max(0, (present + paidLeave) / working.length)) : 1;
+    const totalCalendarDays = allDays.length;
+    const rawLop = Math.max(0, working.length - present - paidLeave);
+    const noPaidAttendance = working.length > 0 && present === 0 && paidLeave === 0;
+    const lop = noPaidAttendance ? cutoffDay : rawLop;
+    const paidDays = noPaidAttendance ? 0 : Math.max(0, totalCalendarDays - lop);
+    const prorationFactor = totalCalendarDays > 0 ? Math.min(1, Math.max(0, paidDays / totalCalendarDays)) : 1;
     const warnings = [
       ...(paidLeave ? ['Approved paid leave is included as paid days; LWP/unpaid days are deducted.'] : []),
       ...(lop > 0 ? [`${lop} LWP day(s) deducted from earnings.`] : []),
-      ...(working.length > 0 && present === 0 && paidLeave === 0 ? ['No paid attendance was found; verify attendance before approving payroll.'] : []),
+      ...(noPaidAttendance ? ['No paid attendance was found; verify attendance before approving payroll.'] : []),
       ...(cutoffDay < allDays.length ? [`Payroll cutoff is day ${cutoffDay}; days ${cutoffDay + 1}–${allDays.length} are excluded from LWP.`] : []),
     ];
     return {
-      totalCalendarDays: allDays.length, workingDays: working.length, presentDays: present,
+      totalCalendarDays, workingDays: totalCalendarDays, presentDays: paidDays,
       paidLeaveDays: paidLeave, unpaidLeaveDays, lopDays: lop, halfDays,
       prorationFactor,
       cutoffDay,

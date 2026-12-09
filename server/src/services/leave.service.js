@@ -269,15 +269,17 @@ class LeaveService {
     const monthNum = Number(month) || new Date().getMonth() + 1;
     const dayNum = Number(day) || 0;
 
-    // Build the period window in UTC so it matches how the live DB stores
-    // dates (the app has historically written local IST as UTC).
+    // Build YYYY-MM-DD period bounds so MySQL DATE comparison has zero TZ drift.
+    const pad2 = (n) => String(n).padStart(2, '0');
     let periodStart, periodEnd;
     if (dayNum > 0) {
-      periodStart = new Date(Date.UTC(yearNum, monthNum - 1, dayNum));
-      periodEnd = new Date(Date.UTC(yearNum, monthNum - 1, dayNum + 1));
+      periodStart = `${yearNum}-${pad2(monthNum)}-${pad2(dayNum)}`;
+      const nextDay = new Date(Date.UTC(yearNum, monthNum - 1, dayNum + 1));
+      periodEnd = `${nextDay.getUTCFullYear()}-${pad2(nextDay.getUTCMonth() + 1)}-${pad2(nextDay.getUTCDate())}`;
     } else {
-      periodStart = new Date(Date.UTC(yearNum, monthNum - 1, 1));
-      periodEnd = new Date(Date.UTC(yearNum, monthNum, 1));
+      periodStart = `${yearNum}-${pad2(monthNum)}-01`;
+      const nextMonth = new Date(Date.UTC(yearNum, monthNum, 1));
+      periodEnd = `${nextMonth.getUTCFullYear()}-${pad2(nextMonth.getUTCMonth() + 1)}-01`;
     }
 
     const rows = await prismaClient.$queryRawUnsafe(
@@ -367,8 +369,31 @@ class LeaveService {
    * Creates a leave application and reserves the days against the balance so
    * two pending applications cannot consume the same quota.
    */
+  static async ensureLeavesTypeColumn(prismaClient) {
+    if (LeaveService._leavesTypeReady) return LeaveService._leavesTypeReady;
+    LeaveService._leavesTypeReady = (async () => {
+      const cols = await prismaClient.$queryRawUnsafe(
+        `SELECT DATA_TYPE FROM information_schema.COLUMNS
+         WHERE TABLE_SCHEMA = DATABASE() AND LOWER(TABLE_NAME) = 'leaves' AND LOWER(COLUMN_NAME) = 'type'
+         LIMIT 1`
+      );
+      const dataType = String(cols?.[0]?.DATA_TYPE || '').toLowerCase();
+      if (dataType === 'enum') {
+        await prismaClient.$executeRawUnsafe(
+          "ALTER TABLE leaves MODIFY COLUMN `type` VARCHAR(50) NOT NULL DEFAULT 'CASUAL'"
+        );
+        logger.warn('Converted leaves.type from ENUM to VARCHAR(50)');
+      }
+    })().catch((err) => {
+      LeaveService._leavesTypeReady = null;
+      throw err;
+    });
+    return LeaveService._leavesTypeReady;
+  }
+
   static async applyLeave(reqUser, payload) {
     const prismaClient = getPrisma();
+    await LeaveService.ensureLeavesTypeColumn(prismaClient);
     // The client sends the leave type's uuid as `leaveTypeId`; the `leaves.type`
     // column stores the type's NAME, so resolve the type row first.
     const { startDate, endDate, leaveTypeId, reason, isHalfDay = false } = payload;
@@ -386,6 +411,13 @@ class LeaveService {
     const end = new Date(endDate);
     if (start > end) {
       throw new AppError(AppErrorCodes.VALIDATION_ERROR, 'End date must be on or after the start date.', 400);
+    }
+    if (isHalfDay && formatDateKey(start) !== formatDateKey(end)) {
+      throw new AppError(
+        AppErrorCodes.VALIDATION_ERROR,
+        'Half-day leave can only be applied for a single date.',
+        400
+      );
     }
 
     const holidaySet = await loadHolidaySet(prismaClient);

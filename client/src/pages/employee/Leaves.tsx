@@ -16,12 +16,11 @@ const TABS: { key: LeavesTab; label: string }[] = [
   { key: 'comp-off', label: 'Comp-Off' },
 ];
 
-// Regular leave types to display: Privilege Leave (PL), Casual Leave (CL), Paid Leave (EL).
-const REGULAR_LEAVE_CODES = ['PL', 'CL', 'EL'];
+// Regular leave types to display: Privilege Leave (PL) and Sick Leave (SL).
+const REGULAR_LEAVE_CODES = ['PL', 'SL'];
 const LEAVE_DISPLAY_NAMES: Record<string, string> = {
   PL: 'Privilege Leave',
-  CL: 'Casual Leave',
-  EL: 'Paid Leave',
+  SL: 'Sick Leave',
 };
 
 export default function EmployeeLeavesPage() {
@@ -224,7 +223,7 @@ export default function EmployeeLeavesPage() {
                     </thead>
                     <tbody className="text-slate-700">
                       <tr className="border-t border-slate-200">
-                        <td className="px-4 py-2 font-medium">Privilege / Casual / Paid</td>
+                        <td className="px-4 py-2 font-medium">Privilege / Sick Leave</td>
                         <td className="px-4 py-2 text-right">{regularTotals.allocated.toFixed(2)}</td>
                         <td className="px-4 py-2 text-right">{regularTotals.used.toFixed(2)}</td>
                         <td className="px-4 py-2 text-right font-semibold">{regularTotals.available.toFixed(2)}</td>

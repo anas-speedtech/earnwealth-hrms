@@ -222,8 +222,8 @@ export default function HrLeavesPage() {
     }
   };
 
-  // Filter to only the three regular leave types: PL, CL, EL
-  const REGULAR_LEAVE_CODES = ['PL', 'CL', 'EL'];
+  // Filter to only PL and SL
+  const REGULAR_LEAVE_CODES = ['PL', 'SL'];
   const regularBalances = balances.filter((b) => REGULAR_LEAVE_CODES.includes(b.code));
   const totals = computeTotals(regularBalances);
 

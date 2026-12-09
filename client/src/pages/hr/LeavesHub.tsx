@@ -64,6 +64,7 @@ export default function LeavesHubPage() {
     let mounted = true;
     setLoading(true);
     setError(null);
+    setOpenTile(null);
     leaveService
       .getTiles({ year, month, day: day || undefined })
       .then((data) => { if (mounted) setTiles(data.tiles); })
@@ -122,17 +123,39 @@ export default function LeavesHubPage() {
                 </select>
               </div>
               <div>
-                <label className="mb-1.5 block text-[12px] font-medium text-slate-600">Day (optional)</label>
-                <select
-                  value={day}
-                  onChange={(e) => setDay(Number(e.target.value))}
-                  className={SELECT}
-                >
-                  <option value={0}>Whole month</option>
-                  {Array.from({ length: daysInMonth }, (_, i) => i + 1).map((d) => (
-                    <option key={d} value={d}>{d}</option>
-                  ))}
-                </select>
+                <label className="mb-1.5 block text-[12px] font-medium text-slate-600">Date (optional — calendar picker)</label>
+                <div className="flex items-center gap-2">
+                  <input
+                    type="date"
+                    value={day > 0 ? `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}` : ''}
+                    min={`${year}-${String(month).padStart(2, '0')}-01`}
+                    max={`${year}-${String(month).padStart(2, '0')}-${String(daysInMonth).padStart(2, '0')}`}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      if (!val) {
+                        setDay(0);
+                        return;
+                      }
+                      const [yStr, mStr, dStr] = val.split('-');
+                      const yNum = Number(yStr);
+                      const mNum = Number(mStr);
+                      const dNum = Number(dStr);
+                      if (yNum) setYear(yNum);
+                      if (mNum) setMonth(mNum);
+                      setDay(dNum || 0);
+                    }}
+                    className={SELECT}
+                  />
+                  {day > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setDay(0)}
+                      className="h-9 shrink-0 rounded-lg border border-slate-200 bg-white px-2.5 text-[12px] font-medium text-slate-600 hover:bg-slate-50"
+                    >
+                      Whole month
+                    </button>
+                  )}
+                </div>
               </div>
             </div>
 
