@@ -7,7 +7,10 @@ import { leaveService, LeaveTypeItem, LeaveBalanceItem } from '../../services/le
 import { daysBetween } from '../../utils/dates';
 import toast from 'react-hot-toast';
 
-const today = new Date().toISOString().split('T')[0];
+const istNow = new Date(Date.now() + 5.5 * 3600 * 1000);
+const today = istNow.toISOString().split('T')[0];
+const oneMonthAgoDt = new Date(Date.UTC(istNow.getUTCFullYear(), istNow.getUTCMonth() - 1, istNow.getUTCDate()));
+const oneMonthAgo = oneMonthAgoDt.toISOString().split('T')[0];
 
 export default function EmployeeApplyLeavePage() {
   const { user, logout } = useAuth();
@@ -118,7 +121,8 @@ export default function EmployeeApplyLeavePage() {
   const selectedType = leaveTypes.find((lt) => lt.id === form.leaveTypeId);
   const isSingleDay = !form.startDate || !form.endDate || form.startDate === form.endDate;
 
-  const minDate = today;
+  const isOneMonthOpenType = !selectedType || ['PL', 'SL'].includes(selectedType.code);
+  const minDate = isOneMonthOpenType ? oneMonthAgo : today;
 
   return (
     <DashboardShell

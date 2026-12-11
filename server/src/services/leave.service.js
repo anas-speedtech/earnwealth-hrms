@@ -431,13 +431,30 @@ class LeaveService {
     }
 
     const typeRow = await prismaClient.$queryRawUnsafe(
-      'SELECT id, name FROM leave_types WHERE id = ? AND isActive = 1 LIMIT 1',
+      'SELECT id, name, code FROM leave_types WHERE id = ? AND isActive = 1 LIMIT 1',
       leaveTypeId
     );
     if (!typeRow.length) {
       throw new AppError(AppErrorCodes.VALIDATION_ERROR, 'Unknown leave type.', 400);
     }
     const typeName = typeRow[0].name;
+    const typeCode = String(typeRow[0].code || '').toUpperCase();
+
+    const istNow = new Date(Date.now() + 5.5 * 3600 * 1000);
+    const todayStart = new Date(Date.UTC(istNow.getUTCFullYear(), istNow.getUTCMonth(), istNow.getUTCDate()));
+    const oneMonthAgo = new Date(Date.UTC(istNow.getUTCFullYear(), istNow.getUTCMonth() - 1, istNow.getUTCDate()));
+    const minAllowedStart = ['PL', 'SL'].includes(typeCode) || ['PRIVILEGE', 'SICK'].includes(typeName)
+      ? oneMonthAgo
+      : todayStart;
+    if (start < minAllowedStart) {
+      throw new AppError(
+        AppErrorCodes.VALIDATION_ERROR,
+        ['PL', 'SL'].includes(typeCode)
+          ? 'Privilege Leave and Sick Leave can only be applied up to 1 month in the past.'
+          : 'Past dates are not allowed for this leave type.',
+        400
+      );
+    }
 
     // Probation policy: within the first 6 months from joining, the employee
     // may apply for Probation Leave only. The gate runs after type
