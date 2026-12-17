@@ -95,7 +95,7 @@ class AttendanceService {
 
     // All punch events in the month (scoped to one employee in the self view).
     const logs = await prisma.$queryRawUnsafe(
-      `SELECT employeeId, punchTime, status FROM attendance_logs
+      `SELECT employeeId, punchTime, status, source FROM attendance_logs
        WHERE punchTime >= ? AND punchTime <= ? AND status IN ('IN','OUT')${logFilter}
        ORDER BY punchTime ASC`,
       ...(employeeId != null ? [monthStart, monthEnd, employeeId] : [monthStart, monthEnd])
@@ -214,7 +214,8 @@ class AttendanceService {
       }
     }
 
-    // employeeId -> day -> { firstIn, lastOut }
+    // employeeId -> day -> { firstIn, lastOut, hasManual }
+    // If HR unlocked a day and a MANUAL punch was recorded, MANUAL overrides DAT.
     const byEmpDay = new Map();
     for (const log of logs) {
       const empId = String(log.employeeId);
@@ -228,9 +229,17 @@ class AttendanceService {
       if (!byEmpDay.has(empId)) byEmpDay.set(empId, new Map());
       const dayMap = byEmpDay.get(empId);
       let cell = dayMap.get(dayNum);
+      const isManual = String(log.source || '').toUpperCase() === 'MANUAL';
       if (!cell) {
-        cell = { firstIn: null, lastOut: null };
+        cell = { firstIn: null, lastOut: null, hasManual: false };
         dayMap.set(dayNum, cell);
+      }
+      if (isManual && !cell.hasManual) {
+        cell.firstIn = null;
+        cell.lastOut = null;
+        cell.hasManual = true;
+      } else if (!isManual && cell.hasManual) {
+        continue;
       }
       const hh = String(istDate.getUTCHours()).padStart(2, '0');
       const mm = String(istDate.getUTCMinutes()).padStart(2, '0');
@@ -471,6 +480,7 @@ class AttendanceService {
     if (hrLock?.isLocked) {
       throw new AppError(AppErrorCodes.FORBIDDEN, 'HR has locked this attendance day.', 403);
     }
+    const hrUnlocked = hrLock !== null && hrLock !== undefined && hrLock.isLocked === false;
 
     // ---- time validation (shared) -----------------------------------------
     if (!punchIn || !/^\d{2}:\d{2}$/.test(punchIn)) {
@@ -512,7 +522,9 @@ class AttendanceService {
     // days stay locked — and a punch-in may not be in the future while a
     // punch-out may not be in the past.
     const wfhAllocated = await WFHAllocationService.isActiveFor(prisma, profileId);
-    if (wfhAllocated) {
+    if (hrUnlocked) {
+      // HR Admin explicitly unlocked this day — overrides device & WFH locks.
+    } else if (wfhAllocated) {
       const istNow = new Date(Date.now() + 5.5 * 3600 * 1000);
       const todayKey = istNow.toISOString().slice(0, 10);
       if (date !== todayKey) {
@@ -746,6 +758,15 @@ class AttendanceService {
       if (dayNum >= 1 && dayNum <= daysInMonth) deviceDays.add(dayNum);
     }
 
+    const hrLocks = await prisma.attendanceDayLock.findMany({
+      where: { employeeId: Number(profileId), date: { gte: monthStart, lte: monthEnd } },
+      select: { date: true, isLocked: true },
+    });
+    const hrLockByDay = new Map();
+    for (const l of hrLocks) {
+      hrLockByDay.set(new Date(l.date).getUTCDate(), l);
+    }
+
     const days = [];
     for (let d = 1; d <= daysInMonth; d++) {
       const offDate = new Date(Date.UTC(yearNum, monthNum - 1, d));
@@ -758,32 +779,29 @@ class AttendanceService {
       const isOffDay = isWeeklyOff || !!holidayName;
       const hasDevice = deviceDays.has(d);
       const wfh = wfhDays.has(d);
+      const hrLock = hrLockByDay.get(d);
+      const hrLocked = hrLock?.isLocked === true;
+      const hrUnlocked = hrLock !== undefined && hrLock.isLocked === false;
 
       if (wfhAllocated) {
-        // Allocated employee: device data is ignored (not a lock), and only
-        // today is editable — previous days are read-only (locked state) and
-        // future days are not yet editable.
         days.push({
           isOffDay,
           isWeeklyOff,
           holidayName,
-          locked: d !== todayDay,
+          locked: hrLocked ? true : hrUnlocked ? false : d !== todayDay,
           wfh: true,
           wfhAllocated: true,
-          canSelfPunch: d === todayDay,
+          canSelfPunch: hrLocked ? false : hrUnlocked ? true : d === todayDay,
         });
       } else {
         days.push({
           isOffDay,
           isWeeklyOff,
           holidayName,
-          locked: hasDevice,
+          locked: hrLocked ? true : hrUnlocked ? false : hasDevice,
           wfh,
           wfhAllocated: false,
-          // Self-punch ONLY when an approved WFH request covers the day and
-          // there is no device punch. Weekly offs & holidays stay closed
-          // unless WFH is approved for that day.
-          canSelfPunch: wfh && !hasDevice,
+          canSelfPunch: hrLocked ? false : hrUnlocked ? true : (wfh && !hasDevice),
         });
       }
     }

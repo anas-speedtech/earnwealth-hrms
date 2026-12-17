@@ -104,6 +104,9 @@ export interface PayrollRecordItem {
     workingDays: number;
     presentDays: number;
     paidLeaveDays: number;
+    plDays?: number;
+    slDays?: number;
+    coDays?: number;
     lopDays: number;
     halfDays: number;
     prorationFactor: number;

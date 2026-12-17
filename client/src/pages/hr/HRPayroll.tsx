@@ -1642,9 +1642,9 @@ export default function HRPayrollPage() {
               )}
             </div>
 
-            {/* Payroll Records — enhanced monthly grid */}
-            <div className={`bg-white rounded-xl border border-slate-200 ${detailRecord ? 'md:grid md:grid-cols-2 md:gap-0' : ''}`}>
-              <div className={detailRecord ? 'md:border-r md:border-slate-200' : ''}>
+            {/* Payroll Records — full width table; Payout Detail opens in a dedicated modal frame */}
+            <div className="bg-white rounded-xl border border-slate-200">
+              <div>
                 <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between">
                   <h3 className="text-[15px] font-semibold text-slate-900">Payroll Records — {monthNames[payrollMonth - 1]} {payrollYear}</h3>
                   <input
@@ -1837,28 +1837,43 @@ export default function HRPayrollPage() {
               </div>
 
               {/* Detail panel: editable monthly payout */}
-              {detailRecord && (
-                <div className="bg-slate-50 border-t md:border-t-0">
-                  <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between">
-                    <h3 className="text-[13px] font-semibold text-slate-900">
-                      Payout Detail — Record {detailRecord.id}
-                      <span className="ml-2 text-[11px] font-normal text-slate-500">
-                        {monthNames[detailRecord.month - 1]} {detailRecord.year}
-                      </span>
-                    </h3>
-                    <div className="flex items-center gap-2">
+              {/* End Payroll Records table container */}
+            </div>
+
+            {detailRecord && (
+              <div
+                className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4"
+                onClick={handleCloseDetail}
+              >
+                <div
+                  className="bg-white rounded-xl border border-slate-200 w-full max-w-4xl max-h-[90vh] flex flex-col shadow-2xl overflow-hidden"
+                  onClick={(e) => e.stopPropagation()}
+                >
+                  <div className="px-6 py-4 border-b border-slate-200 bg-slate-50 flex items-center justify-between">
+                    <div>
+                      <h3 className="text-[15px] font-semibold text-slate-900">
+                        Payout Detail — {detailRecord.employeeName || `Record #${detailRecord.id}`}
+                        {detailRecord.employeeCode && (
+                          <span className="ml-2 text-xs font-normal text-slate-500">({detailRecord.employeeCode})</span>
+                        )}
+                      </h3>
+                      <p className="text-[12px] text-slate-500">
+                        {monthNames[detailRecord.month - 1]} {detailRecord.year} · Status: {detailRecord.status.replace('_', ' ')}
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-3">
                       {detailDirty && (
                         <>
                           <button onClick={() => { setDetailComponents(detailRecord.components); setRemovedComponentIds([]); setDetailDirty(false); }} className="text-xs text-slate-600 hover:text-slate-800">Discard</button>
-                          <button onClick={handleDetailSave} disabled={detailSaving} className="text-xs bg-cyan-600 text-white px-3 py-1 rounded hover:bg-cyan-700 disabled:opacity-50">
-                            {detailSaving ? 'Saving…' : 'Save'}
+                          <button onClick={handleDetailSave} disabled={detailSaving} className="text-xs bg-cyan-600 text-white px-3 py-1.5 rounded-lg hover:bg-cyan-700 disabled:opacity-50">
+                            {detailSaving ? 'Saving…' : 'Save Changes'}
                           </button>
                         </>
                       )}
-                      <button onClick={handleCloseDetail} className="text-xs text-slate-500 hover:text-slate-700">Close</button>
+                      <button onClick={handleCloseDetail} className="text-xs px-2.5 py-1 rounded border border-slate-200 bg-white text-slate-600 hover:text-slate-900">Close</button>
                     </div>
                   </div>
-                  <div className="p-4 overflow-y-auto" style={{ maxHeight: '48vh' }}>
+                  <div className="p-6 overflow-y-auto flex-1">
                     {(() => {
                       const snap = detailRecord.attendanceSummary ?? (detailRecord as unknown as {
                         inputSnapshot?: {
@@ -1871,6 +1886,9 @@ export default function HRPayrollPage() {
                       const workingDays = Number(snap?.workingDays ?? 0);
                       const presentDays = Number(snap?.presentDays ?? 0);
                       const lopDays = Number(snap?.lopDays ?? 0);
+                      const plDays = Number((snap as { plDays?: number } | null)?.plDays ?? 0);
+                      const slDays = Number((snap as { slDays?: number } | null)?.slDays ?? 0);
+                      const coDays = Number((snap as { coDays?: number } | null)?.coDays ?? 0);
                       const factor = Number(snap?.prorationFactor ?? 1);
                       const grossEarnings = detailComponents
                         .filter((c) => c.type === 'EARNING')
@@ -1926,6 +1944,9 @@ export default function HRPayrollPage() {
                           <div className="flex flex-wrap items-center justify-between gap-2">
                             <span>
                               Paid Days: <strong>{presentDays}/{workingDays}</strong>
+                              <span className="ml-3 text-slate-600">
+                                PL: <strong>{plDays}</strong> · SL: <strong>{slDays}</strong> · CO: <strong>{coDays}</strong>
+                              </span>
                               {lopDays > 0 && (
                                 <span className="ml-3 text-red-700">
                                   LWP: <strong>{lopDays} day(s)</strong>
@@ -1988,7 +2009,14 @@ export default function HRPayrollPage() {
                           </tr>
                         </thead>
                         <tbody className="divide-y divide-slate-100">
-                          {detailComponents.map((comp, idx) => {
+                          {detailComponents
+                            .map((comp, idx) => ({ comp, idx }))
+                            .sort((a, b) => {
+                              const aLwp = a.comp.type === 'DEDUCTION' && /\bLWP\b/i.test(a.comp.name) ? 1 : 0;
+                              const bLwp = b.comp.type === 'DEDUCTION' && /\bLWP\b/i.test(b.comp.name) ? 1 : 0;
+                              return aLwp - bLwp;
+                            })
+                            .map(({ comp, idx }) => {
                             const isMemo = comp.type === 'MEMO';
                             const isMutable = !detailRecord.lockedAt && !['PENDING_APPROVAL', 'APPROVED', 'LOCKED', 'PAID'].includes(detailRecord.status);
                             const canRemove = isMutable && !isMemo && (!comp.id || !comp.salaryComponentId);
@@ -2043,7 +2071,7 @@ export default function HRPayrollPage() {
                       </table>
                     )}
                   </div>
-                  <div className="px-4 pb-4">
+                  <div className="px-6 pb-6 pt-2 border-t border-slate-100 bg-slate-50/50">
                     {!detailRecord.lockedAt && !['PENDING_APPROVAL', 'APPROVED', 'LOCKED', 'PAID'].includes(detailRecord.status) && (
                       <div className="pt-3 border-t border-slate-200">
                         <p className="text-[11px] font-medium text-slate-600 uppercase mb-2">
@@ -2098,8 +2126,8 @@ export default function HRPayrollPage() {
                     )}
                   </div>
                 </div>
-              )}
-            </div>
+              </div>
+            )}
           </div>
         )}
 

@@ -1971,7 +1971,7 @@ class PayrollService {
           name: `LWP Deduction (${lop} day${lop === 1 ? '' : 's'})`,
           type: 'DEDUCTION',
           amount: lwpAmount,
-          sortOrder: components.length,
+          sortOrder: 9999,
           salaryComponentId: null,
         });
       }
@@ -2044,7 +2044,14 @@ class PayrollService {
     const adjustmentsSnapshot = {
       applied: adjustments.appliedAdjustments || [],
       attendance: attendanceInputs
-        ? { basis: 'WORKING_DAYS', factor: attendanceInputs.prorationFactor, warnings: attendanceInputs.warnings }
+        ? {
+            basis: 'WORKING_DAYS',
+            factor: attendanceInputs.prorationFactor,
+            warnings: attendanceInputs.warnings,
+            plDays: attendanceInputs.plDays ?? 0,
+            slDays: attendanceInputs.slDays ?? 0,
+            coDays: attendanceInputs.coDays ?? 0,
+          }
         : null,
     };
 
@@ -4041,6 +4048,9 @@ class PayrollService {
     const isUnpaidLeave = (day) => Boolean(day.isUnpaidLeave) || /UNPAID|LWP|LOSS/i.test(String(day.leaveType || ''));
     const paidLeave = working.filter((day) => day.status === 'L' && !isUnpaidLeave(day)).length;
     const unpaidLeaveDays = working.filter((day) => day.status === 'L' && isUnpaidLeave(day)).length;
+    const plDays = working.filter((day) => day.status === 'L' && /^(PRIVILEGE|PL)$/i.test(String(day.leaveType || ''))).length;
+    const slDays = working.filter((day) => day.status === 'L' && /^(SICK|SL)$/i.test(String(day.leaveType || ''))).length;
+    const coDays = working.reduce((sum, day) => sum + (day.status === 'CO' ? (day.compOffHalfDay ? 0.5 : 1) : 0), 0);
     const halfDays = working.filter(
       (day) => ['FHDL', 'SHDL', 'H'].includes(day.status)
         || (day.status === 'WFH' && day.wfhHalfDay)
@@ -4060,7 +4070,7 @@ class PayrollService {
     ];
     return {
       totalCalendarDays, workingDays: totalCalendarDays, presentDays: paidDays,
-      paidLeaveDays: paidLeave, unpaidLeaveDays, lopDays: lop, halfDays,
+      paidLeaveDays: paidLeave, unpaidLeaveDays, plDays, slDays, coDays, lopDays: lop, halfDays,
       prorationFactor,
       cutoffDay,
       warnings,
@@ -4708,14 +4718,23 @@ class PayrollService {
       createdAt: payroll.createdAt,
       components: payroll.components || [],
       attendanceSummary: payroll.inputSnapshot
-        ? {
-            workingDays: Number(payroll.inputSnapshot.workingDays),
-            presentDays: Number(payroll.inputSnapshot.presentDays),
-            paidLeaveDays: Number(payroll.inputSnapshot.paidLeaveDays),
-            lopDays: Number(payroll.inputSnapshot.lopDays),
-            halfDays: Number(payroll.inputSnapshot.halfDays),
-            prorationFactor: Number(payroll.inputSnapshot.prorationFactor),
-          }
+        ? (() => {
+            let adjAtt = null;
+            try {
+              adjAtt = payroll.adjustmentsJson ? JSON.parse(payroll.adjustmentsJson)?.attendance : null;
+            } catch { /* ignore */ }
+            return {
+              workingDays: Number(payroll.inputSnapshot.workingDays),
+              presentDays: Number(payroll.inputSnapshot.presentDays),
+              paidLeaveDays: Number(payroll.inputSnapshot.paidLeaveDays),
+              plDays: Number(adjAtt?.plDays ?? 0),
+              slDays: Number(adjAtt?.slDays ?? 0),
+              coDays: Number(adjAtt?.coDays ?? 0),
+              lopDays: Number(payroll.inputSnapshot.lopDays),
+              halfDays: Number(payroll.inputSnapshot.halfDays),
+              prorationFactor: Number(payroll.inputSnapshot.prorationFactor),
+            };
+          })()
         : null,
     };
   }
