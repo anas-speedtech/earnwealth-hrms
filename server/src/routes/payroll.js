@@ -640,7 +640,9 @@ router.post(
   authorize(Role.SUPER_ADMIN, Role.HR_ADMIN),
   async (req, res, next) => {
     try {
-      const result = await PayrollService.recalculateDraftPayroll(req.user, req.params.id);
+      const result = await PayrollService.recalculateDraftPayroll(req.user, req.params.id, {
+        overrideLopDays: req.body?.overrideLopDays,
+      });
       res.json({ data: result });
     } catch (err) {
       next(err);

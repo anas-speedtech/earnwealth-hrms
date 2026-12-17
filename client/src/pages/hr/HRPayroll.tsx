@@ -530,6 +530,9 @@ export default function HRPayrollPage() {
 
   // ---- Detail panel: click row → editable payout ----
 
+  const [lwpOverrideInput, setLwpOverrideInput] = useState('');
+  const [lwpOverrideBusy, setLwpOverrideBusy] = useState(false);
+
   const handleOpenDetail = async (record: PayrollRecordItem) => {
     setDetailRecord(record);
     setDetailComponents(record.components);
@@ -537,6 +540,31 @@ export default function HRPayrollPage() {
     setRemovedComponentIds([]);
     setAddHeaderCode('');
     setAddHeaderAmount('');
+    setLwpOverrideInput(String(record.attendanceSummary?.lopDays ?? 0));
+  };
+
+  const handleApplyLwpOverride = async (targetLop?: number) => {
+    if (!detailRecord) return;
+    const val = targetLop !== undefined ? targetLop : Number(lwpOverrideInput);
+    if (!Number.isFinite(val) || val < 0) {
+      toast.error('Enter a valid non-negative LWP day count.');
+      return;
+    }
+    setLwpOverrideBusy(true);
+    try {
+      const updated = await payrollService.recalculateDraftPayroll(detailRecord.id, val);
+      setDetailRecord(updated);
+      setDetailComponents(updated.components);
+      setLwpOverrideInput(String(updated.attendanceSummary?.lopDays ?? val));
+      setDetailDirty(false);
+      toast.success(val === 0 ? 'All LWP days marked as Paid.' : `LWP updated to ${val} day(s).`);
+      fetchPayrollRecords();
+    } catch (err: unknown) {
+      const msg = (err as { response?: { data?: { error?: { message?: string } } } })?.response?.data?.error?.message || 'Could not update LWP.';
+      toast.error(msg);
+    } finally {
+      setLwpOverrideBusy(false);
+    }
   };
 
   const handleDetailAmountChange = (index: number, raw: string) => {
@@ -1844,18 +1872,53 @@ export default function HRPayrollPage() {
                       const presentDays = Number(snap?.presentDays ?? 0);
                       const lopDays = Number(snap?.lopDays ?? 0);
                       const factor = Number(snap?.prorationFactor ?? 1);
-                      const proratedEarnings = detailComponents
+                      const grossEarnings = detailComponents
                         .filter((c) => c.type === 'EARNING')
                         .reduce((s, c) => s + Number(c.amount), 0);
-                      const fullGross = factor > 0 && factor < 1
-                        ? Math.round(proratedEarnings / factor)
-                        : proratedEarnings;
-                      const lwpDeduction = factor > 0 && factor < 1
-                        ? Math.max(0, Math.round(fullGross - proratedEarnings))
-                        : 0;
-                      if (!workingDays && !lopDays) return null;
+                      const lwpComp = detailComponents.find(
+                        (c) => c.type === 'DEDUCTION' && /\bLWP\b/i.test(c.name)
+                      );
+                      const explicitLwp = lwpComp ? Number(lwpComp.amount) : null;
+                      const fullGross = explicitLwp !== null
+                        ? grossEarnings
+                        : (factor > 0 && factor < 1 ? Math.round(grossEarnings / factor) : grossEarnings);
+                      const lwpDeduction = explicitLwp !== null
+                        ? explicitLwp
+                        : (factor > 0 && factor < 1 ? Math.max(0, Math.round(fullGross - grossEarnings)) : 0);
+                      const isRecordMutable = !detailRecord.lockedAt && !['PENDING_APPROVAL', 'APPROVED', 'LOCKED', 'PAID'].includes(detailRecord.status);
+                      if (!workingDays && !lopDays) {
+                        return (
+                          <div className="mb-3 rounded-lg border border-slate-200 bg-white px-3.5 py-2.5 text-[12px] text-slate-600 flex flex-wrap items-center justify-between gap-2">
+                            <span>No attendance/LWP snapshot recorded on this record.</span>
+                            {isRecordMutable && (
+                              <button
+                                type="button"
+                                disabled={lwpOverrideBusy}
+                                onClick={async () => {
+                                  setLwpOverrideBusy(true);
+                                  try {
+                                    const updated = await payrollService.recalculateDraftPayroll(detailRecord.id);
+                                    setDetailRecord(updated);
+                                    setDetailComponents(updated.components);
+                                    setLwpOverrideInput(String(updated.attendanceSummary?.lopDays ?? 0));
+                                    toast.success('Recalculated from attendance.');
+                                    fetchPayrollRecords();
+                                  } catch {
+                                    toast.error('Could not recalculate.');
+                                  } finally {
+                                    setLwpOverrideBusy(false);
+                                  }
+                                }}
+                                className="rounded bg-cyan-600 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-cyan-700 disabled:opacity-50"
+                              >
+                                {lwpOverrideBusy ? 'Recalculating…' : 'Load LWP from Attendance'}
+                              </button>
+                            )}
+                          </div>
+                        );
+                      }
                       return (
-                        <div className={`mb-3 rounded-lg border px-3.5 py-2.5 text-[12px] ${
+                        <div className={`mb-3 rounded-lg border px-3.5 py-2.5 text-[12px] space-y-2 ${
                           lopDays > 0
                             ? 'border-amber-200 bg-amber-50/70 text-amber-950'
                             : 'border-slate-200 bg-white text-slate-700'
@@ -1869,20 +1932,47 @@ export default function HRPayrollPage() {
                                 </span>
                               )}
                             </span>
-                            {lopDays > 0 && factor > 0 && factor < 1 && (
+                            {lwpDeduction > 0 && (
                               <span className="text-red-700 font-medium">
                                 LWP Deduction: −{formatCurrency(lwpDeduction)}
                                 <span className="ml-1 font-normal text-slate-600">
-                                  (Full Gross {formatCurrency(fullGross)} − Prorated {formatCurrency(proratedEarnings)})
+                                  (({formatCurrency(fullGross)} / {workingDays} days) × {lopDays} days)
                                 </span>
                               </span>
                             )}
-                            {lopDays > 0 && factor === 0 && (
-                              <span className="text-red-700 font-medium">
-                                100% LWP Deduction (0/{workingDays} paid days)
-                              </span>
-                            )}
                           </div>
+                          {isRecordMutable && (
+                            <div className="flex flex-wrap items-center gap-2 border-t border-slate-200/70 pt-2">
+                              <span className="text-[11px] font-medium text-slate-600">HR LWP Override:</span>
+                              <input
+                                type="number"
+                                step="0.5"
+                                min="0"
+                                max={workingDays}
+                                value={lwpOverrideInput}
+                                onChange={(e) => setLwpOverrideInput(e.target.value)}
+                                className="w-20 rounded border border-slate-300 bg-white px-2 py-0.5 text-[12px] text-slate-900"
+                              />
+                              <button
+                                type="button"
+                                disabled={lwpOverrideBusy}
+                                onClick={() => void handleApplyLwpOverride()}
+                                className="rounded bg-slate-800 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-slate-900 disabled:opacity-50"
+                              >
+                                {lwpOverrideBusy ? 'Updating…' : 'Apply LWP'}
+                              </button>
+                              {lopDays > 0 && (
+                                <button
+                                  type="button"
+                                  disabled={lwpOverrideBusy}
+                                  onClick={() => void handleApplyLwpOverride(0)}
+                                  className="rounded bg-emerald-600 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-emerald-700 disabled:opacity-50"
+                                >
+                                  Mark All LWP as Paid (0 LWP)
+                                </button>
+                              )}
+                            </div>
+                          )}
                         </div>
                       );
                     })()}

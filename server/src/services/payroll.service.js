@@ -1922,6 +1922,19 @@ class PayrollService {
     const attendanceInputs = applyAttendanceProration
       ? await this.getAttendancePayrollInputs(reqUser, String(profileId), month, year, period?.id)
       : null;
+    if (attendanceInputs && data.overrideLopDays !== undefined && data.overrideLopDays !== null) {
+      const totalCal = Number(attendanceInputs.totalCalendarDays || attendanceInputs.workingDays || 30);
+      const overrideLop = Math.min(totalCal, Math.max(0, Number(data.overrideLopDays) || 0));
+      const paidDays = Math.max(0, Math.round((totalCal - overrideLop) * 100) / 100);
+      attendanceInputs.lopDays = overrideLop;
+      attendanceInputs.workingDays = totalCal;
+      attendanceInputs.presentDays = paidDays;
+      attendanceInputs.prorationFactor = totalCal > 0 ? Math.min(1, Math.max(0, paidDays / totalCal)) : 1;
+      attendanceInputs.warnings = [
+        ...(attendanceInputs.warnings || []),
+        `HR adjusted LWP to ${overrideLop} day(s) (paid ${paidDays}/${totalCal}).`,
+      ];
+    }
     // STEP 5: PF/ESIC amounts are computed on the EARNED (prorated) amounts,
     // but ESIC ELIGIBILITY is tested on the full-month Gross (un-prorated),
     // and the configurable ceilings/rates come from salary_rules.
@@ -1935,7 +1948,11 @@ class PayrollService {
         400
       );
     }
-    const baseComponents = attendanceInputs ? this.prorateEarnings(unproratedComponents, attendanceInputs) : unproratedComponents;
+    // Keep EARNING components at full-month gross and represent LWP as an
+    // explicit DEDUCTION component: (fullMonthGross / totalCalendarDays) * lopDays.
+    // HR can see the exact LWP line item in Payout Detail and either accept it
+    // or delete it to release the full salary.
+    const baseComponents = unproratedComponents;
     const statutoryRules = readSalaryRulesRow(await this.getSalaryRulesRow(prismaClient));
     const statutory = await this.applyStatutoryComponents(
       prismaClient, payrollProfile, baseComponents, fullMonthGross, month, year, statutoryRules,
@@ -1943,7 +1960,22 @@ class PayrollService {
     );
     // Loans / reimbursements / one-time adjustments are keyed by the profile id.
     const adjustments = await this.applyPayrollAdjustments(prismaClient, profileId, statutory.components, month, year);
-    const components = adjustments.components;
+    const components = [...adjustments.components];
+    if (attendanceInputs && Number(attendanceInputs.lopDays) > 0) {
+      const totalCal = Number(attendanceInputs.totalCalendarDays || attendanceInputs.workingDays || 30);
+      const lop = Number(attendanceInputs.lopDays);
+      const rawLwp = Math.round(((fullMonthGross / totalCal) * lop) * 100) / 100;
+      const lwpAmount = Math.min(fullMonthGross, Math.max(0, rawLwp));
+      if (lwpAmount > 0) {
+        components.push({
+          name: `LWP Deduction (${lop} day${lop === 1 ? '' : 's'})`,
+          type: 'DEDUCTION',
+          amount: lwpAmount,
+          sortOrder: components.length,
+          salaryComponentId: null,
+        });
+      }
+    }
 
     const grossEarnings = components
       .filter((c) => c.type === 'EARNING')
@@ -2656,7 +2688,7 @@ class PayrollService {
     return { id: String(id), deleted: true };
   }
 
-  static async recalculateDraftPayroll(reqUser, payrollId) {
+  static async recalculateDraftPayroll(reqUser, payrollId, options = {}) {
     if (!this.canManagePayroll(reqUser)) {
       throw new AppError(AppErrorCodes.FORBIDDEN, 'You do not have permission to recalculate payroll.', 403);
     }
@@ -2675,6 +2707,7 @@ class PayrollService {
       month: existing.month,
       year: existing.year,
       applyAttendanceProration: true,
+      overrideLopDays: options?.overrideLopDays,
     });
   }
 

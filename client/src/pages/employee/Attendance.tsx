@@ -514,14 +514,17 @@ function renderDayCell(cell: MyMatrixDay, onOpen: () => void) {
   if (cell.hasPunch && (cell.locked || cell.wfhAllocated)) {
     const allocatedReadOnly = Boolean(cell.wfhAllocated);
     const isHalf = cell.status === 'FHDL' || cell.status === 'SHDL';
+    const isLwp = cell.status === 'LWP';
     const tone =
       !allocatedReadOnly && cell.status === 'P'
         ? 'border-emerald-300 bg-emerald-100 text-emerald-900'
-        : !allocatedReadOnly && cell.status === 'SHDL'
-          ? 'border-amber-300 bg-amber-100 text-amber-900'
-          : !allocatedReadOnly && isHalf
-            ? 'border-orange-300 bg-orange-100 text-orange-900'
-            : 'border-slate-200 bg-slate-50 text-slate-700';
+        : !allocatedReadOnly && isLwp
+          ? 'border-red-200 bg-red-50 text-red-700'
+          : !allocatedReadOnly && cell.status === 'SHDL'
+            ? 'border-amber-300 bg-amber-100 text-amber-900'
+            : !allocatedReadOnly && isHalf
+              ? 'border-orange-300 bg-orange-100 text-orange-900'
+              : 'border-slate-200 bg-slate-50 text-slate-700';
     return (
       <button
         type="button"
@@ -534,8 +537,8 @@ function renderDayCell(cell: MyMatrixDay, onOpen: () => void) {
           {cell.in}
         </span>
         <span className="text-[10px] opacity-80">{cell.out || '—'}</span>
-        {!allocatedReadOnly && isHalf && (
-          <span className="rounded-sm bg-white/60 px-1 text-[8px] font-semibold leading-tight">
+        {!allocatedReadOnly && (isHalf || isLwp) && (
+          <span className="rounded-sm bg-white/70 px-1 text-[8px] font-semibold leading-tight">
             {cell.status}
           </span>
         )}

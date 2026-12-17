@@ -398,10 +398,10 @@ export default function HRAttendancePage() {
                 <table className="w-full border-collapse text-xs">
                   <thead>
                     <tr>
-                      <th className="sticky left-0 z-10 border-r border-slate-100 bg-white px-3 py-2.5 text-left text-[11px] font-semibold uppercase tracking-wide text-slate-400">
+                      <th className="sticky left-0 z-20 w-[5.5rem] min-w-[5.5rem] whitespace-nowrap border-r border-slate-100 bg-white px-3 py-2.5 text-left text-[11px] font-semibold uppercase tracking-wide text-slate-400">
                         Emp Code
                       </th>
-                      <th className="sticky left-[4.75rem] z-10 border-r border-slate-100 bg-white px-3 py-2.5 text-left text-[11px] font-semibold uppercase tracking-wide text-slate-400">
+                      <th className="sticky left-[5.5rem] z-20 min-w-[11rem] whitespace-nowrap border-r border-slate-100 bg-white px-3 py-2.5 text-left text-[11px] font-semibold uppercase tracking-wide text-slate-400">
                         Emp Name
                       </th>
                       {dayNumbers.map((d) => (
@@ -414,10 +414,10 @@ export default function HRAttendancePage() {
                   <tbody>
                     {filteredRows.map((row) => (
                       <tr key={row.employeeId} className="border-t border-slate-100">
-                        <td className="sticky left-0 z-10 border-r border-slate-100 bg-white px-3 py-2 font-medium text-slate-700">
+                        <td className="sticky left-0 z-20 w-[5.5rem] min-w-[5.5rem] whitespace-nowrap border-r border-slate-100 bg-white px-3 py-2 font-medium text-slate-700">
                           {row.employeeCode}
                         </td>
-                        <td className="sticky left-[4.75rem] z-10 border-r border-slate-100 bg-white px-3 py-2 text-slate-600">
+                        <td className="sticky left-[5.5rem] z-20 min-w-[11rem] whitespace-nowrap border-r border-slate-100 bg-white px-3 py-2 text-slate-600">
                           {row.name}
                         </td>
                         {row.days.map((cell) => (

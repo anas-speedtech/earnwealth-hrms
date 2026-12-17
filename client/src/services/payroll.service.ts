@@ -707,9 +707,11 @@ export const payrollService = {
     };
   },
 
-  async recalculateDraftPayroll(payrollId: string): Promise<PayrollRecordItem> {
+  async recalculateDraftPayroll(payrollId: string, overrideLopDays?: number): Promise<PayrollRecordItem> {
+    const body = overrideLopDays !== undefined ? { overrideLopDays } : {};
     const { data } = await axios.post<{ data: PayrollRecordItem }>(
-      `${API_BASE_URL}/payroll/records/${payrollId}/recalculate`
+      `${API_BASE_URL}/payroll/records/${payrollId}/recalculate`,
+      body
     );
     return data.data;
   },
