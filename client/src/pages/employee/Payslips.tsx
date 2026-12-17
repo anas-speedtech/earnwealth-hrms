@@ -69,7 +69,7 @@ export default function EmployeePayslipsPage() {
     setDownloadingId(payslip.id);
     try {
       const monthNames = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-      const employeeId = payslip.payroll?.employeeId || payslip.id.slice(0, 8);
+      const employeeId = payslip.payroll?.employeeId || String(payslip.id).slice(0, 8);
       const filename = `Payslip-${employeeId}-${monthNames[(payslip.month ?? 1) - 1]}-${payslip.year}.pdf`;
       await payrollService.downloadPayslipPDF(payslip.id, filename);
       toast.success('Payslip downloaded successfully.');

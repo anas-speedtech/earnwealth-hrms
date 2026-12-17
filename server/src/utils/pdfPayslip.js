@@ -10,6 +10,13 @@
  */
 
 const PDFDocument = require('pdfkit');
+const fs = require('fs');
+const path = require('path');
+
+const LOGO_CANDIDATES = [
+  path.resolve(__dirname, '../../../client/public/earnwealth-logo-banner.png'),
+  path.resolve(__dirname, '../../../client/public/earnwealth-logo.jpg'),
+];
 
 const COMPANY_LEGAL_NAME = 'EarnWealth Solutions Pvt Ltd';
 const COMPANY_ADDRESS_LINE1 = 'Office No-409, 4th Floor, C - Wing, KPCT Mall Fatima Nagar,';
@@ -107,15 +114,28 @@ function generatePayslipPDF({
   let y = margin;
 
   // ---- Header: EarnWealth logo on left + Legal Name & Pune Address on right ----
-  const logoW = 92;
+  const logoW = 110;
   const logoH = 46;
-  doc.save();
-  doc.rect(margin, y, logoW, logoH).lineWidth(0.75).strokeColor('#c00000').stroke();
-  doc.font('Helvetica-Bold').fontSize(11).fillColor('#c00000');
-  doc.text(COMPANY_NAME.toUpperCase(), margin + 4, y + 12, { width: logoW - 8, align: 'center' });
-  doc.font('Helvetica-Oblique').fontSize(8).fillColor('#8a0000');
-  doc.text(COMPANY_TAGLINE, margin + 4, y + 28, { width: logoW - 8, align: 'center' });
-  doc.restore();
+  const logoPath = LOGO_CANDIDATES.find((p) => fs.existsSync(p));
+  if (logoPath) {
+    try {
+      doc.image(logoPath, margin, y, { fit: [logoW, logoH], align: 'left', valign: 'center' });
+    } catch {
+      doc.save();
+      doc.rect(margin, y, logoW, logoH).lineWidth(0.75).strokeColor('#c00000').stroke();
+      doc.font('Helvetica-Bold').fontSize(11).fillColor('#c00000');
+      doc.text(COMPANY_NAME.toUpperCase(), margin + 4, y + 12, { width: logoW - 8, align: 'center' });
+      doc.restore();
+    }
+  } else {
+    doc.save();
+    doc.rect(margin, y, logoW, logoH).lineWidth(0.75).strokeColor('#c00000').stroke();
+    doc.font('Helvetica-Bold').fontSize(11).fillColor('#c00000');
+    doc.text(COMPANY_NAME.toUpperCase(), margin + 4, y + 12, { width: logoW - 8, align: 'center' });
+    doc.font('Helvetica-Oblique').fontSize(8).fillColor('#8a0000');
+    doc.text(COMPANY_TAGLINE, margin + 4, y + 28, { width: logoW - 8, align: 'center' });
+    doc.restore();
+  }
 
   const addrX = margin + logoW + 18;
   const addrW = innerW - logoW - 18;
@@ -258,20 +278,7 @@ function generatePayslipPDF({
     doc.text(pair[1], margin + sumLabelW + 8, rowY, { width: innerW - sumLabelW - 16 });
   });
 
-  y = summaryTop + summaryH + 14;
-
-  // ---- Employer contributions (reference only, if present) ----
-  if (employerContributions.length) {
-    doc.font('Helvetica-Bold').fontSize(8).fillColor(GRAY);
-    doc.text('Employer Contributions (reference only, not deducted from Net Pay):', margin, y, { width: innerW });
-    y += 11;
-    doc.font('Helvetica').fontSize(8).fillColor(GRAY);
-    employerContributions.forEach((c) => {
-      doc.text(`${c.name} : ${CURRENCY_SYMBOL} ${formatCurrency(num(c.amount))}`, margin, y, { width: innerW });
-      y += 11;
-    });
-    y += 6;
-  }
+  y = summaryTop + summaryH + 16;
 
   // ---- Note ----
   doc.font('Helvetica-Bold').fontSize(9).fillColor('#111111');
@@ -279,18 +286,6 @@ function generatePayslipPDF({
   y += 13;
   doc.font('Helvetica').fontSize(8.5).fillColor('#222222');
   doc.text('" This payslip is computer generated, hence no signature is required"', margin, y, { width: innerW });
-
-  if (notes && String(notes).trim()) {
-    y += 16;
-    doc.font('Helvetica').fontSize(7.5).fillColor(GRAY);
-    String(notes)
-      .split('\n')
-      .filter((ln) => ln.trim())
-      .forEach((ln) => {
-        doc.text(ln.trim(), margin, y, { width: innerW });
-        y += 10;
-      });
-  }
 
   // ---- Subtle generation stamp ----
   if (payslipGeneratedAt) {

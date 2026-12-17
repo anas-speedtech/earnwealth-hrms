@@ -2938,6 +2938,7 @@ class PayrollService {
         include: {
           payrollRecord: {
             select: {
+              employeeId: true,
               status: true,
               grossEarnings: true,
               totalDeductions: true,
@@ -3158,17 +3159,25 @@ class PayrollService {
     const ruleRow = await prismaClient.payrollRule.findFirst({ select: { notes: true } }).catch(() => null);
     const rulesNotes = ruleRow ? String(ruleRow.notes || '') : '';
 
-    // Date of joining + statutory/bank details + attendance snapshot
+    // Date of joining + designation/department fallback + statutory/bank details + attendance snapshot
     let dateOfJoining = null;
     let legacyEmployeeId = null;
+    let legacyDesignation = null;
+    let legacyDepartment = null;
     if (profile?.userId != null) {
       const legacyEmployee = await prismaClient.employee.findUnique({
         where: { userId: profile.userId },
-        select: { id: true, joiningDate: true },
+        select: { id: true, joiningDate: true, designation: true, departmentText: true, departmentId: true },
       }).catch(() => null);
       if (legacyEmployee) {
         dateOfJoining = legacyEmployee.joiningDate;
         legacyEmployeeId = legacyEmployee.id;
+        legacyDesignation = legacyEmployee.designation || null;
+        legacyDepartment = legacyEmployee.departmentText || null;
+        if (!legacyDepartment && legacyEmployee.departmentId) {
+          const legDept = await prismaClient.department.findUnique({ where: { id: legacyEmployee.departmentId } }).catch(() => null);
+          legacyDepartment = legDept?.name || null;
+        }
       }
     }
 
@@ -3181,26 +3190,38 @@ class PayrollService {
 
     let bankName = statutoryProfile?.bankName || null;
     let accountNumber = statutoryProfile?.bankAccountMasked || null;
-    if (legacyEmployeeId != null && prismaClient.$queryRawUnsafe) {
-      const bankRows = await prismaClient.$queryRawUnsafe(
-        'SELECT bankName, accountNumber FROM payout_details WHERE employeeId = ? LIMIT 1',
-        Number(legacyEmployeeId)
-      ).catch(() => []);
-      if (bankRows && bankRows.length) {
-        bankName = bankRows[0].bankName || bankName || null;
-        accountNumber = bankRows[0].accountNumber || accountNumber || null;
+    if (prismaClient.$queryRawUnsafe) {
+      const ids = [Number(payroll.employeeId), legacyEmployeeId != null ? Number(legacyEmployeeId) : -1].filter((v) => v > 0);
+      if (ids.length) {
+        const placeholders = ids.map(() => '?').join(',');
+        const bankRows = await prismaClient.$queryRawUnsafe(
+          `SELECT bankName, accountNumber FROM payout_details WHERE employeeId IN (${placeholders}) LIMIT 1`,
+          ...ids
+        ).catch(() => []);
+        if (bankRows && bankRows.length) {
+          bankName = bankRows[0].bankName || bankName || null;
+          accountNumber = bankRows[0].accountNumber || accountNumber || null;
+        }
       }
     }
 
     let workedDays = null;
     let lopDays = null;
-    if (payroll.attendanceSnapshotJson) {
+    if (payroll.inputSnapshot) {
+      if (payroll.inputSnapshot.presentDays != null) workedDays = Number(payroll.inputSnapshot.presentDays);
+      if (payroll.inputSnapshot.lopDays != null) lopDays = Number(payroll.inputSnapshot.lopDays);
+    }
+    if ((workedDays === null || lopDays === null) && payroll.attendanceSnapshotJson) {
       try {
         const snap = JSON.parse(payroll.attendanceSnapshotJson);
-        if (snap.paidDays != null) workedDays = snap.paidDays;
-        else if (snap.presentDays != null) workedDays = snap.presentDays;
-        if (snap.lopDays != null) lopDays = snap.lopDays;
-        else if (snap.unpaidDays != null) lopDays = snap.unpaidDays;
+        if (workedDays === null) {
+          if (snap.paidDays != null) workedDays = snap.paidDays;
+          else if (snap.presentDays != null) workedDays = snap.presentDays;
+        }
+        if (lopDays === null) {
+          if (snap.lopDays != null) lopDays = snap.lopDays;
+          else if (snap.unpaidDays != null) lopDays = snap.unpaidDays;
+        }
       } catch { /* ignore malformed snapshot */ }
     }
 
@@ -3211,8 +3232,8 @@ class PayrollService {
           ? `${profile.firstName} ${profile.lastName}`.trim()
           : '—'
         : '—',
-      department: departmentRow?.name || undefined,
-      designation: designationRow?.name || undefined,
+      department: departmentRow?.name || legacyDepartment || undefined,
+      designation: designationRow?.name || legacyDesignation || undefined,
       workLocation: statutoryProfile?.workLocation || undefined,
       month: payroll.month,
       year: payroll.year,
