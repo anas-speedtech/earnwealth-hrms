@@ -700,7 +700,7 @@ router.post(
 router.post(
   '/payroll/records/:id/lock',
   authenticate,
-  authorize(Role.SUPER_ADMIN),
+  authorize(Role.SUPER_ADMIN, Role.HR_ADMIN),
   async (req, res, next) => {
     try {
       const result = await PayrollService.lockPayroll(req.user, req.params.id);
@@ -714,7 +714,7 @@ router.post(
 router.post(
   '/payroll/records/:id/unlock',
   authenticate,
-  authorize(Role.SUPER_ADMIN),
+  authorize(Role.SUPER_ADMIN, Role.HR_ADMIN),
   validateBody(payrollActionSchema),
   async (req, res, next) => {
     try {
@@ -729,7 +729,7 @@ router.post(
 router.post(
   '/payroll/records/:id/paid',
   authenticate,
-  authorize(Role.SUPER_ADMIN),
+  authorize(Role.SUPER_ADMIN, Role.HR_ADMIN),
   async (req, res, next) => {
     try {
       const result = await PayrollService.markPayrollPaid(req.user, req.params.id);

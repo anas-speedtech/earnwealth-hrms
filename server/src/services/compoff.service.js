@@ -1139,6 +1139,70 @@ class CompOffService {
     return { id: reqId, status: 'APPROVED' };
   }
 
+  static async getLeaveRequestById(reqUser, id) {
+    const prismaClient = getPrisma();
+    await CompOffService.ensureLeaveRequestsTable(prismaClient);
+    const reqId = Number(id);
+    const rows = await prismaClient.$queryRawUnsafe(
+      `SELECT r.id, r.employeeId, e.userId, e.employeeCode, e.name AS employeeName,
+              r.startDate, r.endDate, r.isHalfDay, r.totalDays, r.reason, r.status,
+              r.reviewComment, r.reviewedAt, r.createdAt
+       FROM comp_off_leave_requests r
+       LEFT JOIN employees e ON e.id = r.employeeId
+       WHERE r.id = ? LIMIT 1`,
+      reqId
+    );
+    if (!rows || !rows.length) {
+      throw new AppError(AppErrorCodes.NOT_FOUND, 'Comp-Off leave not found.', 404);
+    }
+    const r = rows[0];
+    const isSelf = r.userId && Number(r.userId) === Number(reqUser.id);
+    if (!isSelf && !canAccessAll(reqUser)) {
+      throw new AppError(AppErrorCodes.FORBIDDEN, 'You do not have permission to view this leave.', 403);
+    }
+    return {
+      id: Number(r.id),
+      employeeId: Number(r.employeeId),
+      employeeName: r.employeeName || '',
+      employeeCode: r.employeeCode || '',
+      startDate: r.startDate instanceof Date ? r.startDate.toISOString().slice(0, 10) : String(r.startDate).slice(0, 10),
+      endDate: r.endDate instanceof Date ? r.endDate.toISOString().slice(0, 10) : String(r.endDate).slice(0, 10),
+      isHalfDay: Boolean(r.isHalfDay),
+      totalDays: Number(r.totalDays || 0),
+      reason: r.reason || null,
+      status: r.status,
+      reviewComment: r.reviewComment || null,
+      reviewedAt: r.reviewedAt || null,
+      createdAt: r.createdAt,
+    };
+  }
+
+  static async cancelLeaveRequest(reqUser, id) {
+    const prismaClient = getPrisma();
+    await CompOffService.ensureLeaveRequestsTable(prismaClient);
+    const empId = await resolveEmployeeId(prismaClient, reqUser, null);
+    const reqId = Number(id);
+    const rows = await prismaClient.$queryRawUnsafe(
+      'SELECT id, employeeId, status FROM comp_off_leave_requests WHERE id = ? LIMIT 1',
+      reqId
+    );
+    if (!rows || !rows.length) {
+      throw new AppError(AppErrorCodes.NOT_FOUND, 'Comp-Off leave not found.', 404);
+    }
+    const r = rows[0];
+    if (Number(r.employeeId) !== Number(empId)) {
+      throw new AppError(AppErrorCodes.FORBIDDEN, 'You can only cancel your own requests.', 403);
+    }
+    if (r.status !== 'PENDING') {
+      throw new AppError(AppErrorCodes.CONFLICT, `Cannot cancel a ${String(r.status).toLowerCase()} request.`, 409);
+    }
+    await prismaClient.$executeRawUnsafe(
+      "UPDATE comp_off_leave_requests SET status = 'CANCELLED', updatedAt = NOW() WHERE id = ?",
+      reqId
+    );
+    return { id: reqId, status: 'CANCELLED', message: 'Comp-Off leave cancelled.' };
+  }
+
   static async reviewCredit(reqUser, id, action, reason) {
     return CompOffService.reviewCompOffLeave(reqUser, id, action, reason);
   }

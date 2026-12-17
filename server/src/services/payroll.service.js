@@ -39,7 +39,7 @@ function ensurePayrollSchema() {
     const columnExists = async (table, column) => {
       const rows = await prismaClient.$queryRawUnsafe(
         `SELECT COUNT(*) AS c FROM information_schema.COLUMNS
-         WHERE LOWER(TABLE_NAME) = LOWER(?) AND LOWER(COLUMN_NAME) = LOWER(?)`,
+         WHERE TABLE_SCHEMA = DATABASE() AND LOWER(TABLE_NAME) = LOWER(?) AND LOWER(COLUMN_NAME) = LOWER(?)`,
         table, column
       );
       return Number(rows[0] && (rows[0].c !== undefined ? rows[0].c : rows[0]['COUNT(*)'])) > 0;
@@ -2428,8 +2428,8 @@ class PayrollService {
   // structure/statutory/profile/adjustment snapshots captured at calculation
   // time become the immutable source of record.
   static async lockPayroll(reqUser, payrollId) {
-    if (reqUser.role !== Role.SUPER_ADMIN) {
-      throw new AppError(AppErrorCodes.FORBIDDEN, 'Only Super Admin can lock a payroll record.', 403);
+    if (!this.canManagePayroll(reqUser)) {
+      throw new AppError(AppErrorCodes.FORBIDDEN, 'Only HR Admin or Super Admin can lock a payroll record.', 403);
     }
     const prismaClient = getPrisma();
     const payroll = await prismaClient.payrollRecord.findUnique({ where: { id: Number(payrollId) } });
@@ -2454,8 +2454,8 @@ class PayrollService {
   // mandatory reason, so HR Admin can edit/recalculate and re-submit through
   // the full approval cycle again.
   static async unlockPayroll(reqUser, payrollId, reason) {
-    if (reqUser.role !== Role.SUPER_ADMIN) {
-      throw new AppError(AppErrorCodes.FORBIDDEN, 'Only Super Admin can unlock a payroll record.', 403);
+    if (!this.canManagePayroll(reqUser)) {
+      throw new AppError(AppErrorCodes.FORBIDDEN, 'Only HR Admin or Super Admin can unlock a payroll record.', 403);
     }
     if (!reason || !reason.trim()) {
       throw new AppError(AppErrorCodes.VALIDATION_ERROR, 'A correction reason is required to unlock an approved payroll record.', 400);
@@ -2493,8 +2493,8 @@ class PayrollService {
   // Mark a locked record as paid. Loans/advances/reimbursements are settled
   // exactly once at approval; PAID only records the disbursement moment.
   static async markPayrollPaid(reqUser, payrollId) {
-    if (reqUser.role !== Role.SUPER_ADMIN) {
-      throw new AppError(AppErrorCodes.FORBIDDEN, 'Only Super Admin can mark a payroll record as paid.', 403);
+    if (!this.canManagePayroll(reqUser)) {
+      throw new AppError(AppErrorCodes.FORBIDDEN, 'Only HR Admin or Super Admin can mark a payroll record as paid.', 403);
     }
     const prismaClient = getPrisma();
     const payroll = await prismaClient.payrollRecord.findUnique({ where: { id: Number(payrollId) } });
@@ -3435,7 +3435,7 @@ class PayrollService {
       const lbRows = await prismaClient.$queryRawUnsafe(
         `SELECT COALESCE(SUM(lb.availableBalance), 0) AS total
          FROM leave_balances lb
-         JOIN leave_types lt ON lt.id = lb.leaveTypeId
+         JOIN leave_types lt ON BINARY lt.id = BINARY lb.leaveTypeId
          WHERE lb.employeeId = ? AND lb.year = ? AND lt.classification = 'PAID' AND lt.isActive = 1`,
         Number(employeeId),
         year
@@ -4771,13 +4771,6 @@ class PayrollService {
     }
     const prismaClient = getPrisma();
 
-    const COMPONENT_NAMES = [
-      'Provident Fund (Employee)',
-      'ESI (Employee)',
-      'Provident Fund (Employer)',
-      'ESI (Employer)',
-    ];
-
     const rows = await prismaClient.$queryRawUnsafe(
       `SELECT pc.payrollRecordId, pc.name, pc.type, pc.amount,
               pr.status, pr.employeeId, ep.employeeCode, e.name AS employeeName
@@ -4786,10 +4779,9 @@ class PayrollService {
        LEFT JOIN employee_profiles ep ON ep.id = pr.employeeId
        LEFT JOIN employees e ON e.userId = ep.userId
        WHERE pr.month = ? AND pr.year = ?
-         AND pr.status IN ('PENDING_APPROVAL', 'APPROVED')
-         AND pc.name IN (?, ?, ?, ?)`,
-      Number(month), Number(year),
-      ...COMPONENT_NAMES
+         AND pr.status IN ('PENDING_APPROVAL', 'APPROVED', 'LOCKED', 'PAID')
+         AND (LOWER(pc.name) LIKE '%pf%' OR LOWER(pc.name) LIKE '%provident%' OR LOWER(pc.name) LIKE '%esi%')`,
+      Number(month), Number(year)
     );
 
     const byEmployee = new Map();
@@ -4810,10 +4802,17 @@ class PayrollService {
         byEmployee.set(key, emp);
       }
       const amount = Number(row.amount) || 0;
-      if (row.name === 'Provident Fund (Employee)') emp.pfEmployee = round2(emp.pfEmployee + amount);
-      else if (row.name === 'ESI (Employee)') emp.esiEmployee = round2(emp.esiEmployee + amount);
-      else if (row.name === 'Provident Fund (Employer)') emp.pfEmployer = round2(emp.pfEmployer + amount);
-      else if (row.name === 'ESI (Employer)') emp.esiEmployer = round2(emp.esiEmployer + amount);
+      const name = String(row.name || '');
+      const isEmployer = row.type === 'MEMO' || /employer/i.test(name);
+      const isPf = /\bpf\b|provident/i.test(name);
+      const isEsi = /\besi/i.test(name);
+      if (isPf) {
+        if (isEmployer) emp.pfEmployer = round2(emp.pfEmployer + amount);
+        else if (row.type === 'DEDUCTION') emp.pfEmployee = round2(emp.pfEmployee + amount);
+      } else if (isEsi) {
+        if (isEmployer) emp.esiEmployer = round2(emp.esiEmployer + amount);
+        else if (row.type === 'DEDUCTION') emp.esiEmployee = round2(emp.esiEmployee + amount);
+      }
     }
 
     const employees = Array.from(byEmployee.values());

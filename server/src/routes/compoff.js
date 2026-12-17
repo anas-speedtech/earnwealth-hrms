@@ -200,41 +200,8 @@ router.post('/compoff/leaves/:id/review', authenticate, authorize(Role.SUPER_ADM
 // Get single Comp-Off leave detail
 router.get('/compoff/leaves/:id', authenticate, async (req, res, next) => {
   try {
-    const prismaClient = getPrisma();
-    const leave = prismaClient.compOffLeave.findUnique({
-      where: { id: req.params.id },
-      include: {
-        employee: {
-          include: {
-            user: { select: { email: true } },
-            department: { select: { name: true } },
-          },
-        },
-      },
-    });
-    if (!leave) {
-      return res.status(404).json({ message: 'Comp-Off leave not found.' });
-    }
-    const isSelf = req.user.id === leave.employee.userId;
-    const isHR = [Role.SUPER_ADMIN, Role.HR_ADMIN].includes(req.user.role);
-    if (!isSelf && !isHR) {
-      return res.status(403).json({ message: 'You do not have permission to view this leave.' });
-    }
-    return res.json({
-      id: leave.id,
-      employeeId: leave.employeeId,
-      employeeName: `${leave.employee.firstName} ${leave.employee.lastName}`,
-      employeeCode: leave.employee.employeeCode,
-      startDate: leave.startDate,
-      endDate: leave.endDate,
-      isHalfDay: leave.isHalfDay,
-      totalDays: Number(leave.totalDays),
-      reason: leave.reason,
-      status: leave.status,
-      reviewComment: leave.reviewComment,
-      reviewedAt: leave.reviewedAt,
-      createdAt: leave.createdAt,
-    });
+    const result = await CompOffService.getLeaveRequestById(req.user, req.params.id);
+    return res.json(result);
   } catch (err) {
     next(err);
   }
@@ -243,71 +210,8 @@ router.get('/compoff/leaves/:id', authenticate, async (req, res, next) => {
 // Cancel my Comp-Off leave request (employee, PENDING only)
 router.post('/compoff/leaves/:id/cancel', authenticate, async (req, res, next) => {
   try {
-    const prismaClient = getPrisma();
-    const profile = await prismaClient.employeeProfile.findUnique({
-      where: { userId: req.user.id },
-      select: { id: true },
-    });
-    if (!profile) {
-      return res.status(404).json({ message: 'Employee profile not found.' });
-    }
-
-    const leave = await prismaClient.compOffLeave.findUnique({
-      where: { id: req.params.id },
-    });
-    if (!leave) {
-      return res.status(404).json({ message: 'Comp-Off leave not found.' });
-    }
-    if (leave.employeeId !== profile.id) {
-      return res.status(403).json({ message: 'You can only cancel your own requests.' });
-    }
-    if (leave.status !== 'PENDING') {
-      return res.status(409).json({ message: `Cannot cancel a ${leave.status.toLowerCase()} request.` });
-    }
-
-    const result = await prismaClient.$transaction(async (tx) => {
-      const updated = await tx.compOffLeave.update({
-        where: { id: req.params.id },
-        data: { status: 'CANCELLED' },
-      });
-
-      // Restore credits that were deducted
-      const ledgerEntries = await tx.compOffLedger.findMany({
-        where: { relatedLeaveId: req.params.id, type: 'USED' },
-        include: { credit: true },
-      });
-
-      for (const entry of ledgerEntries) {
-        if (entry.creditId && entry.credit) {
-          const restoreAmount = Number(entry.amount);
-          const currentRemaining = Number(entry.credit.remainingAmount);
-          const newRemaining = currentRemaining + restoreAmount;
-
-          await tx.compOffCredit.update({
-            where: { id: entry.creditId },
-            data: { remainingAmount: newRemaining, status: 'APPROVED' },
-          });
-        }
-      }
-
-      await tx.auditLog.create({
-        data: {
-          actorId: req.user.id,
-          actorRole: req.user.role,
-          action: 'CANCEL_COMPOFF_LEAVE',
-          entityType: 'CompOffLeave',
-          entityId: req.params.id,
-        },
-      });
-
-      return updated;
-    });
-
-    return res.json({
-      id: result.id,
-      status: result.status,
-      message: 'Comp-Off leave cancelled. Credits restored.',
-    });
+    const result = await CompOffService.cancelLeaveRequest(req.user, req.params.id);
+    return res.json(result);
   } catch (err) {
     next(err);
   }

@@ -180,7 +180,7 @@ class ProfessionalTaxService {
     const hasColumn = async (table, column) => {
       const rows = await prismaClient.$queryRawUnsafe(
         `SELECT COUNT(*) AS c FROM information_schema.COLUMNS
-         WHERE LOWER(TABLE_NAME) = LOWER(?) AND LOWER(COLUMN_NAME) = LOWER(?)`,
+         WHERE TABLE_SCHEMA = DATABASE() AND LOWER(TABLE_NAME) = LOWER(?) AND LOWER(COLUMN_NAME) = LOWER(?)`,
         table, column
       );
       return Number(rows[0] && (rows[0].c ?? rows[0]['COUNT(*)'])) > 0;

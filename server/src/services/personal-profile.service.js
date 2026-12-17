@@ -16,7 +16,7 @@ class PersonalProfileService {
     // Self-heal the column on live tables created before gender existed.
     const missing = prismaClient.$queryRawUnsafe(
       `SELECT COUNT(*) AS c FROM information_schema.COLUMNS
-       WHERE LOWER(TABLE_NAME) = LOWER('employee_personal_profiles') AND LOWER(COLUMN_NAME) = LOWER('gender')`
+       WHERE TABLE_SCHEMA = DATABASE() AND LOWER(TABLE_NAME) = LOWER('employee_personal_profiles') AND LOWER(COLUMN_NAME) = LOWER('gender')`
     );
     return Promise.resolve(missing).then(async (rows) => {
       if (!rows || !Number(rows[0] && rows[0].c)) {
