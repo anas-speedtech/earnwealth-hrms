@@ -1883,9 +1883,16 @@ export default function HRPayrollPage() {
                           prorationFactor?: number | null;
                         } | null;
                       }).inputSnapshot;
-                      const workingDays = Number(snap?.workingDays ?? 0);
-                      const presentDays = Number(snap?.presentDays ?? 0);
-                      const lopDays = Number(snap?.lopDays ?? 0);
+                      const lwpComp = detailComponents.find(
+                        (c) => c.type === 'DEDUCTION' && /\bLWP\b/i.test(c.name)
+                      );
+                      const parsedLwpFromComp = lwpComp
+                        ? Number(lwpComp.name.match(/([\d.]+)\s*day/i)?.[1] ?? 0)
+                        : 0;
+                      const fallbackCalDays = new Date(detailRecord.year, detailRecord.month, 0).getDate();
+                      const workingDays = Number(snap?.workingDays ?? (lwpComp ? fallbackCalDays : 0));
+                      const lopDays = Number(snap?.lopDays ?? (lwpComp ? parsedLwpFromComp : 0));
+                      const presentDays = Number(snap?.presentDays ?? (lwpComp ? Math.max(0, workingDays - lopDays) : 0));
                       const plDays = Number((snap as { plDays?: number } | null)?.plDays ?? 0);
                       const slDays = Number((snap as { slDays?: number } | null)?.slDays ?? 0);
                       const coDays = Number((snap as { coDays?: number } | null)?.coDays ?? 0);
@@ -1893,9 +1900,6 @@ export default function HRPayrollPage() {
                       const grossEarnings = detailComponents
                         .filter((c) => c.type === 'EARNING')
                         .reduce((s, c) => s + Number(c.amount), 0);
-                      const lwpComp = detailComponents.find(
-                        (c) => c.type === 'DEDUCTION' && /\bLWP\b/i.test(c.name)
-                      );
                       const explicitLwp = lwpComp ? Number(lwpComp.amount) : null;
                       const fullGross = explicitLwp !== null
                         ? grossEarnings

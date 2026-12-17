@@ -2087,13 +2087,14 @@ class PayrollService {
     });
 
     if (attendanceInputs) {
-      await prismaClient.payrollInputSnapshot.create({ data: {
+      const createdSnapshot = await prismaClient.payrollInputSnapshot.create({ data: {
         payrollRecordId: payroll.id, totalCalendarDays: attendanceInputs.totalCalendarDays,
         workingDays: attendanceInputs.workingDays, presentDays: attendanceInputs.presentDays,
         paidLeaveDays: attendanceInputs.paidLeaveDays, unpaidLeaveDays: attendanceInputs.unpaidLeaveDays,
         lopDays: attendanceInputs.lopDays, halfDays: attendanceInputs.halfDays, prorationBasis: 'WORKING_DAYS',
         prorationFactor: attendanceInputs.prorationFactor, warningsJson: JSON.stringify(attendanceInputs.warnings),
       } });
+      payroll.inputSnapshot = createdSnapshot;
     }
 
     // Freeze the per-record Professional Tax trace. writeTransaction is
