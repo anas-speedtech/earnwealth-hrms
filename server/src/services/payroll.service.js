@@ -2511,6 +2511,21 @@ class PayrollService {
       payrollRecordId: payroll.id, actorId: reqUser.id,
       action: 'PAYROLL_PAID', beforeValue: payroll, afterValue: updated,
     });
+    // Auto-generate the employee's payslip when salary is marked Paid.
+    try {
+      await prismaClient.payslip.upsert({
+        where: { payrollRecordId: payroll.id },
+        create: {
+          payrollRecordId: payroll.id,
+          employeeId: payroll.employeeId,
+          month: payroll.month,
+          year: payroll.year,
+          pdfPath: null,
+          generatedBy: Number(reqUser.id),
+        },
+        update: {},
+      });
+    } catch { /* best effort */ }
     return this.formatPayrollRecord(updated);
   }
 
@@ -2807,6 +2822,34 @@ class PayrollService {
     return this.formatPayslip(payslip);
   }
 
+  static async ensurePayslipsForEmployee(prismaClient, profileId, month, year) {
+    try {
+      const where = {
+        employeeId: profileId,
+        status: { in: ['APPROVED', 'LOCKED', 'PAID'] },
+        payslip: null,
+      };
+      if (month) where.month = Number(month);
+      if (year) where.year = Number(year);
+      const missing = await prismaClient.payrollRecord.findMany({
+        where,
+        select: { id: true, employeeId: true, month: true, year: true, approvedBy: true, preparedBy: true },
+      });
+      for (const rec of missing) {
+        await prismaClient.payslip.create({
+          data: {
+            payrollRecordId: rec.id,
+            employeeId: rec.employeeId,
+            month: rec.month,
+            year: rec.year,
+            pdfPath: null,
+            generatedBy: Number(rec.approvedBy || rec.preparedBy || 1),
+          },
+        }).catch(() => {});
+      }
+    } catch { /* best effort */ }
+  }
+
   static async getMyPayslip(reqUser, month, year) {
     const profile = await this.getEmployeeProfileId(reqUser.id);
     if (!profile) {
@@ -2814,6 +2857,7 @@ class PayrollService {
     }
 
     const prismaClient = getPrisma();
+    await this.ensurePayslipsForEmployee(prismaClient, profile.id, month, year);
 
     const payslip = await prismaClient.payslip.findFirst({
       where: { employeeId: profile.id, month, year },
@@ -2885,6 +2929,7 @@ class PayrollService {
     }
 
     const prismaClient = getPrisma();
+    await this.ensurePayslipsForEmployee(prismaClient, profile.id);
 
     const [payslips, employeeInfo] = await Promise.all([
       prismaClient.payslip.findMany({
