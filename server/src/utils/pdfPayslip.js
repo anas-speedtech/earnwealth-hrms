@@ -14,8 +14,12 @@ const fs = require('fs');
 const path = require('path');
 
 const LOGO_CANDIDATES = [
+  path.resolve(__dirname, '../assets/earnwealth-logo-banner.png'),
+  path.resolve(__dirname, '../assets/earnwealth-logo.jpg'),
   path.resolve(__dirname, '../../../client/public/earnwealth-logo-banner.png'),
   path.resolve(__dirname, '../../../client/public/earnwealth-logo.jpg'),
+  path.resolve(process.cwd(), 'src/assets/earnwealth-logo-banner.png'),
+  path.resolve(process.cwd(), 'server/src/assets/earnwealth-logo-banner.png'),
 ];
 
 const COMPANY_LEGAL_NAME = 'EarnWealth Solutions Pvt Ltd';
@@ -114,8 +118,8 @@ function generatePayslipPDF({
   let y = margin;
 
   // ---- Header: EarnWealth logo on left + Legal Name & Pune Address on right ----
-  const logoW = 110;
-  const logoH = 46;
+  const logoW = 135;
+  const logoH = 50;
   const logoPath = LOGO_CANDIDATES.find((p) => fs.existsSync(p));
   if (logoPath) {
     try {
