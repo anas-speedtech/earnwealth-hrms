@@ -114,9 +114,10 @@ class HolidayService {
       throw new AppError(AppErrorCodes.FORBIDDEN, 'You do not have permission to update holidays.', 403);
     }
 
+    const id = Number(holidayId);
     const prismaClient = getPrisma();
     const existing = await prismaClient.holiday.findUnique({
-      where: { id: holidayId },
+      where: { id },
     });
 
     if (!existing) {
@@ -134,7 +135,7 @@ class HolidayService {
     }
 
     const updated = await prismaClient.holiday.update({
-      where: { id: holidayId },
+      where: { id },
       data: {
         name: data.name !== undefined ? data.name : existing.name,
         date: data.date !== undefined ? new Date(data.date) : existing.date,
@@ -167,9 +168,10 @@ class HolidayService {
       throw new AppError(AppErrorCodes.FORBIDDEN, 'You do not have permission to delete holidays.', 403);
     }
 
+    const id = Number(holidayId);
     const prismaClient = getPrisma();
     const existing = await prismaClient.holiday.findUnique({
-      where: { id: holidayId },
+      where: { id },
     });
 
     if (!existing) {
@@ -177,7 +179,7 @@ class HolidayService {
     }
 
     await prismaClient.holiday.delete({
-      where: { id: holidayId },
+      where: { id },
     });
 
     await prismaClient.auditLog.create({
