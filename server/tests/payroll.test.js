@@ -23,7 +23,9 @@ const mockPrisma = {
     update: jest.fn(),
   },
   payrollComponent: { findMany: jest.fn(), update: jest.fn() },
+  payrollPeriod: { findFirst: jest.fn() },
   payslip: { findUnique: jest.fn(), findFirst: jest.fn(), create: jest.fn() },
+  $queryRawUnsafe: jest.fn(),
 };
 globalThis.__mockPrisma = mockPrisma;
 
@@ -284,6 +286,35 @@ describe('PayrollService', () => {
       await expect(
         PayrollService.rejectPayroll(adminUser, 'pay-1', '   ')
       ).rejects.toThrow(AppError);
+    });
+  });
+
+  describe('Attendance completeness restriction removed', () => {
+    test('bulkCreatePayrolls with applyAttendanceProration does not block on attendance_logs freshness', async () => {
+      const hrUser = { id: 'h-1', role: Role.HR_ADMIN, email: 'h@test.com' };
+      globalThis.__mockPrisma.payrollPeriod.findFirst.mockResolvedValue(null);
+      globalThis.__mockPrisma.$queryRawUnsafe.mockResolvedValue([]);
+
+      const createSpy = jest.spyOn(PayrollService, 'createPayroll').mockResolvedValue({ id: '1' });
+      try {
+        const result = await PayrollService.bulkCreatePayrolls(hrUser, {
+          employeeIds: [101],
+          month: 12,
+          year: 2026,
+          applyAttendanceProration: true,
+        });
+        expect(result.created).toHaveLength(1);
+        expect(result.skipped).toHaveLength(0);
+        expect(createSpy).toHaveBeenCalledWith(hrUser, {
+          employeeId: 101,
+          month: 12,
+          year: 2026,
+          applyAttendanceProration: true,
+        });
+        expect(globalThis.__mockPrisma.$queryRawUnsafe).not.toHaveBeenCalled();
+      } finally {
+        createSpy.mockRestore();
+      }
     });
   });
 });

@@ -1873,10 +1873,6 @@ class PayrollService {
       throw new AppError(PayrollErrorCodes.PAYROLL_LOCKED, 'This payroll period is locked and cannot be recalculated.', 409);
     }
 
-    if (applyAttendanceProration) {
-      await this.ensureAttendanceUpdatedForPeriod(prismaClient, Number(month), Number(year));
-    }
-
     const salaryStructure = await this.findOpenSalaryStructure(prismaClient, profileId, {
       include: { components: { where: { isActive: true }, orderBy: { sortOrder: 'asc' } } },
     });
@@ -2147,10 +2143,6 @@ class PayrollService {
     });
     if (period && ['LOCKED', 'PAID'].includes(period.status)) {
       throw new AppError(PayrollErrorCodes.PAYROLL_LOCKED, 'This payroll period is locked and cannot be recalculated.', 409);
-    }
-
-    if (applyAttendanceProration) {
-      await this.ensureAttendanceUpdatedForPeriod(prismaClient, Number(month), Number(year));
     }
 
     const skippableCodes = new Set([
@@ -3984,76 +3976,6 @@ class PayrollService {
     });
     await this.writePayrollAudit(prismaClient, { actorId: reqUser.id, action: 'EMPLOYEE_PAYROLL_PROFILE_UPDATED', beforeValue: before, afterValue: updated });
     return updated;
-  }
-
-  static async ensureAttendanceUpdatedForPeriod(prismaClient, month, year) {
-    return this.ensureAttendanceUpdatedForPeriodInternal(prismaClient, month, year);
-  }
-
-  static async ensureAttendanceUpdatedForPeriodInternal(prismaClient, month, year) {
-    const m = Number(month);
-    const y = Number(year);
-    const istNow = new Date(Date.now() + 5.5 * 3600 * 1000);
-    const todayY = istNow.getUTCFullYear();
-    const todayM = istNow.getUTCMonth() + 1;
-    const todayD = istNow.getUTCDate();
-
-    if (y > todayY || (y === todayY && m > todayM)) {
-      throw new AppError(
-        AppErrorCodes.CONFLICT,
-        `Cannot run payroll for future period ${String(m).padStart(2, '0')}/${y}.`,
-        409
-      );
-    }
-
-    const daysInMonth = new Date(Date.UTC(y, m, 0)).getUTCDate();
-    const targetDay = (y === todayY && m === todayM) ? todayD : daysInMonth;
-    const monthStart = new Date(Date.UTC(y, m - 1, 1, 0, 0, 0));
-    const nextMonthStart = new Date(Date.UTC(y, m, 1, 0, 0, 0));
-
-    const holidayRows = await prismaClient.$queryRawUnsafe(
-      'SELECT date FROM holidays WHERE date >= ? AND date < ?',
-      monthStart,
-      nextMonthStart
-    ).catch(() => []);
-    const holidaySet = new Set(
-      (holidayRows || []).map((h) => new Date(h.date).toISOString().slice(0, 10))
-    );
-
-    let lastWorkingDay = 0;
-    for (let d = targetDay; d >= 1; d -= 1) {
-      const dt = new Date(Date.UTC(y, m - 1, d));
-      const dow = dt.getUTCDay();
-      const key = dt.toISOString().slice(0, 10);
-      if (dow !== 0 && dow !== 6 && !holidaySet.has(key)) {
-        lastWorkingDay = d;
-        break;
-      }
-    }
-    if (lastWorkingDay === 0) return;
-
-    const latestRows = await prismaClient.$queryRawUnsafe(
-      'SELECT MAX(punchTime) AS latestPunch FROM attendance_logs WHERE punchTime >= ? AND punchTime < ?',
-      monthStart,
-      nextMonthStart
-    );
-    const latestPunch = latestRows?.[0]?.latestPunch ? new Date(latestRows[0].latestPunch) : null;
-    const periodLabel = `${String(m).padStart(2, '0')}/${y}`;
-    if (!latestPunch || Number.isNaN(latestPunch.getTime())) {
-      throw new AppError(
-        AppErrorCodes.CONFLICT,
-        `Attendance is not updated for ${periodLabel}. Please upload/update the attendance table up to ${String(lastWorkingDay).padStart(2, '0')}/${periodLabel} before running payroll.`,
-        409
-      );
-    }
-    const latestDay = latestPunch.getUTCDate();
-    if (latestDay < lastWorkingDay) {
-      throw new AppError(
-        AppErrorCodes.CONFLICT,
-        `Attendance is only updated up to ${String(latestDay).padStart(2, '0')}/${periodLabel} (expected up to ${String(lastWorkingDay).padStart(2, '0')}/${periodLabel}). Please update the attendance table first before running payroll.`,
-        409
-      );
-    }
   }
 
   static async getAttendancePayrollInputs(reqUser, employeeProfileId, month, year, periodId) {
