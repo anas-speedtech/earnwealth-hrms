@@ -66,6 +66,9 @@ export default function HRPayrollPage() {
   const [submittingId, setSubmittingId] = useState<string | null>(null);
   const [draftActionId, setDraftActionId] = useState<string | null>(null);
   const [allEmployees, setAllEmployees] = useState<Employee[]>([]);
+  const [addEmployeeId, setAddEmployeeId] = useState('');
+  const [addEmployeeBusy, setAddEmployeeBusy] = useState(false);
+  const [bulkSkipped, setBulkSkipped] = useState<Array<{ employeeId: string; label: string; reason: string }>>([]);
   const [_editingComponentsId, _setEditingComponentsId] = useState<string | null>(null);
 
   // Detail panel: clicked employee row, editable payout
@@ -123,15 +126,21 @@ export default function HRPayrollPage() {
     return () => clearTimeout(timer);
   }, [employeeSearch]);
 
-  // Fetch payroll records
+  // Fetch payroll records (all pages so >20 employees are never hidden)
   const fetchPayrollRecords = useCallback(async () => {
     setPayrollLoading(true);
     try {
-      const params: Record<string, unknown> = { month: payrollMonth, year: payrollYear };
-      if (payrollFilter) params.search = payrollFilter;
-      if (payrollStatusFilter) params.status = payrollStatusFilter;
-      const result = await payrollService.listPayrolls(params);
-      setPayrollRecords(result.payrolls);
+      const baseParams: Record<string, unknown> = { month: payrollMonth, year: payrollYear };
+      if (payrollFilter) baseParams.search = payrollFilter;
+      if (payrollStatusFilter) baseParams.status = payrollStatusFilter;
+      const first = await payrollService.listPayrolls({ ...baseParams, page: 1 });
+      const combined = [...first.payrolls];
+      const totalPages = first.pagination?.pages || 1;
+      for (let p = 2; p <= totalPages; p += 1) {
+        const next = await payrollService.listPayrolls({ ...baseParams, page: p });
+        combined.push(...next.payrolls);
+      }
+      setPayrollRecords(combined);
     } catch {
       toast.error('Failed to load payroll records.');
     } finally {
@@ -139,24 +148,31 @@ export default function HRPayrollPage() {
     }
   }, [payrollMonth, payrollYear, payrollFilter, payrollStatusFilter]);
 
-  useEffect(() => {
-    if (activeTab === 'prepare-payroll') {
-      fetchPayrollRecords();
-    }
-  }, [activeTab, fetchPayrollRecords]);
-
-  // Fetch salary structures list
+  // Fetch salary structures list (all pages)
   const fetchStructures = useCallback(async () => {
     setStructureLoading(true);
     try {
-      const result = await payrollService.listSalaryStructures({ page: 1 });
-      setStructures(result.structures);
+      const first = await payrollService.listSalaryStructures({ page: 1 });
+      const combined = [...first.structures];
+      const totalPages = first.pagination?.pages || 1;
+      for (let p = 2; p <= totalPages; p += 1) {
+        const next = await payrollService.listSalaryStructures({ page: p });
+        combined.push(...next.structures);
+      }
+      setStructures(combined);
     } catch {
       toast.error('Failed to load salary structures.');
     } finally {
       setStructureLoading(false);
     }
   }, []);
+
+  useEffect(() => {
+    if (activeTab === 'prepare-payroll') {
+      fetchPayrollRecords();
+      fetchStructures();
+    }
+  }, [activeTab, fetchPayrollRecords, fetchStructures]);
 
   useEffect(() => {
     if (activeTab === 'salary-structures') {
@@ -404,6 +420,7 @@ export default function HRPayrollPage() {
   // Bulk create payroll
   const handleBulkCreate = async () => {
     try {
+      setBulkSkipped([]);
       const firstPage = await organizationService.getEmployees({ page: 1, status: 'ACTIVE' });
       const activeEmployees = [...firstPage.data];
       const totalPages = firstPage.pagination?.pages || 1;
@@ -415,23 +432,62 @@ export default function HRPayrollPage() {
         toast.error('No active employees found.');
         return;
       }
+      const empById = new Map(activeEmployees.map((e) => [String(e.id), e]));
       const { meta } = await payrollService.bulkCreatePayroll({
         employeeIds: activeEmployees.map((e) => e.id),
         month: payrollMonth,
         year: payrollYear,
         applyAttendanceProration: true,
       });
+      const actionableSkipped = (meta.skipped || [])
+        .filter((s) => s.code !== 'PAYROLL_ALREADY_EXISTS')
+        .map((s) => {
+          const emp = empById.get(String(s.employeeId));
+          const name = emp ? `${emp.firstName || ''} ${emp.lastName || ''}`.trim() : '';
+          const label = emp
+            ? `${name || `Employee #${s.employeeId}`}${emp.employeeCode ? ` (${emp.employeeCode})` : ''}`
+            : `Employee #${s.employeeId}`;
+          return { employeeId: String(s.employeeId), label, reason: s.reason };
+        });
+      setBulkSkipped(actionableSkipped);
+
       if (meta.createdCount > 0 && meta.skippedCount > 0) {
-        toast.success(`Created ${meta.createdCount} payroll record(s). Skipped ${meta.skippedCount} (already exists or no salary structure).`);
+        toast.success(`Created ${meta.createdCount} payroll record(s). Skipped ${meta.skippedCount} (see details below).`);
       } else if (meta.createdCount > 0) {
         toast.success(`Payroll created for ${meta.createdCount} employee(s).`);
       } else if (meta.skippedCount > 0) {
-        toast(`No new payroll records created (${meta.skippedCount} skipped: already exist or missing salary structure).`);
+        toast(`No new payroll records created (${meta.skippedCount} skipped).`);
       }
       fetchPayrollRecords();
     } catch (err: unknown) {
       const message = (err as { response?: { data?: { error?: { message?: string } } } }).response?.data?.error?.message || 'Failed to create payroll.';
       toast.error(message);
+    }
+  };
+
+  // Add a single employee's payroll record for the selected period
+  const handleAddSinglePayroll = async () => {
+    if (!addEmployeeId) {
+      toast.error('Select an employee to add to payroll.');
+      return;
+    }
+    setAddEmployeeBusy(true);
+    try {
+      await payrollService.createPayroll({
+        employeeId: addEmployeeId,
+        month: payrollMonth,
+        year: payrollYear,
+        applyAttendanceProration: true,
+      });
+      toast.success('Payroll record created for the selected employee.');
+      setAddEmployeeId('');
+      setBulkSkipped((prev) => prev.filter((s) => s.employeeId !== addEmployeeId));
+      await fetchPayrollRecords();
+    } catch (err: unknown) {
+      const message = (err as { response?: { data?: { error?: { message?: string } } } }).response?.data?.error?.message || 'Failed to add employee to payroll.';
+      toast.error(message);
+    } finally {
+      setAddEmployeeBusy(false);
     }
   };
 
@@ -1583,13 +1639,46 @@ export default function HRPayrollPage() {
                     ))}
                   </select>
                 </div>
-                <div className="flex items-end gap-2">
+                <div className="flex items-end gap-2 flex-wrap">
                   <button
                     onClick={handleBulkCreate}
                     className="px-4 py-2 bg-cyan-600 text-white text-[13px] rounded-lg hover:bg-cyan-700"
                   >
                     Create All Active
                   </button>
+                  {(() => {
+                    const existingCodes = new Set(payrollRecords.map((r) => r.employeeCode).filter(Boolean));
+                    const existingIds = new Set(payrollRecords.map((r) => String(r.employeeId)));
+                    const missingFromRun = structures.filter((s) => {
+                      if (s.employeeCode && existingCodes.has(s.employeeCode)) return false;
+                      if (existingIds.has(String(s.employeeId))) return false;
+                      return true;
+                    });
+                    if (missingFromRun.length === 0) return null;
+                    return (
+                      <div className="flex items-center gap-1.5">
+                        <select
+                          value={addEmployeeId}
+                          onChange={(e) => setAddEmployeeId(e.target.value)}
+                          className="px-3 py-2 border border-slate-300 rounded-lg text-[13px] bg-white focus:outline-none focus:ring-2 focus:ring-cyan-500 max-w-[240px]"
+                        >
+                          <option value="">Add missing employee ({missingFromRun.length})…</option>
+                          {missingFromRun.map((s) => (
+                            <option key={s.id} value={s.employeeId}>
+                              {s.employeeName || `Employee #${s.employeeId}`}{s.employeeCode ? ` (${s.employeeCode})` : ''}
+                            </option>
+                          ))}
+                        </select>
+                        <button
+                          onClick={handleAddSinglePayroll}
+                          disabled={!addEmployeeId || addEmployeeBusy}
+                          className="px-3 py-2 bg-slate-800 text-white text-[13px] rounded-lg hover:bg-slate-900 disabled:opacity-50"
+                        >
+                          {addEmployeeBusy ? 'Adding…' : 'Add'}
+                        </button>
+                      </div>
+                    );
+                  })()}
                   {payrollRecords.some((r) => r.status === 'DRAFT' && !r.lockedAt) && (
                     <button
                       onClick={handleBulkRecalcDrafts}
@@ -1638,6 +1727,28 @@ export default function HRPayrollPage() {
                 <div className="mt-3 text-[12px] text-slate-600 bg-slate-50 border border-slate-200 rounded-lg px-3 py-2">
                   {payslipGenResult.generated} payslip(s) generated and archived.
                   {payslipGenResult.skipped > 0 && ` ${payslipGenResult.skipped} already existed (skipped).`}
+                </div>
+              )}
+              {/* Skipped employees breakdown from Create All Active */}
+              {bulkSkipped.length > 0 && (
+                <div className="mt-3 text-[12px] text-amber-900 bg-amber-50 border border-amber-200 rounded-lg px-3.5 py-2.5">
+                  <div className="flex items-center justify-between gap-2 mb-1">
+                    <span className="font-semibold">Skipped during bulk create ({bulkSkipped.length}):</span>
+                    <button
+                      type="button"
+                      onClick={() => setBulkSkipped([])}
+                      className="text-amber-700 hover:text-amber-900 text-[11px] underline"
+                    >
+                      Dismiss
+                    </button>
+                  </div>
+                  <ul className="list-disc pl-4 space-y-0.5">
+                    {bulkSkipped.map((item) => (
+                      <li key={item.employeeId}>
+                        <span className="font-medium">{item.label}:</span> {item.reason}
+                      </li>
+                    ))}
+                  </ul>
                 </div>
               )}
             </div>

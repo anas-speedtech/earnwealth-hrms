@@ -2145,13 +2145,6 @@ class PayrollService {
       throw new AppError(PayrollErrorCodes.PAYROLL_LOCKED, 'This payroll period is locked and cannot be recalculated.', 409);
     }
 
-    const skippableCodes = new Set([
-      PayrollErrorCodes.SALARY_STRUCTURE_NOT_FOUND,
-      PayrollErrorCodes.SALARY_STRUCTURE_INACTIVE,
-      PayrollErrorCodes.PAYROLL_ALREADY_EXISTS,
-      PayrollErrorCodes.PAYROLL_LOCKED,
-    ]);
-
     const created = [];
     const skipped = [];
     for (const employeeId of employeeIds) {
@@ -2164,7 +2157,7 @@ class PayrollService {
         });
         created.push(payroll);
       } catch (err) {
-        if (err instanceof AppError && skippableCodes.has(err.code)) {
+        if (err instanceof AppError && err.code !== AppErrorCodes.FORBIDDEN) {
           skipped.push({ employeeId: String(employeeId), code: err.code, reason: err.message });
           continue;
         }

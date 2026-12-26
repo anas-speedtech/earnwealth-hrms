@@ -76,6 +76,8 @@ export interface LeaveTileRequest {
   status: string;
   startDate: string;
   endDate: string;
+  isHalfDay?: boolean;
+  totalDays?: number;
   reason?: string | null;
 }
 

@@ -65,6 +65,24 @@ async function loadHolidaySet(prismaClient) {
   return new Set(rows.map((r) => formatDateKey(new Date(r.date))));
 }
 
+function computeLeaveDays(row, holidaySet) {
+  const stored = row?.totalDays;
+  if (stored != null && stored !== '' && Number.isFinite(Number(stored)) && Number(stored) > 0) {
+    return Math.round(Number(stored) * 100) / 100;
+  }
+  const isHalfDay = Boolean(Number(row?.isHalfDay));
+  if (row?.startDate && row?.endDate) {
+    const start = new Date(row.startDate);
+    const end = new Date(row.endDate);
+    const working = countWorkingDays(start, end, holidaySet || new Set(), isHalfDay);
+    if (working > 0) return Math.round(working * 100) / 100;
+    if (isHalfDay) return 0.5;
+    const diff = Math.round((end.getTime() - start.getTime()) / 86400000) + 1;
+    if (Number.isFinite(diff) && diff > 0) return diff;
+  }
+  return isHalfDay ? 0.5 : 1;
+}
+
 async function resolveEmployeeId(prismaClient, reqUser, targetEmployeeId) {
   if (!targetEmployeeId || targetEmployeeId === reqUser.id) {
     const rows = await prismaClient.$queryRawUnsafe(
@@ -186,6 +204,7 @@ class LeaveService {
    * within their scope, with optional status filtering and pagination.
    */
   static async getRequests(prismaClient, reqUser, { page = 1, status, employeeId } = {}) {
+    await LeaveService.ensureLeavesTypeColumn(prismaClient);
     const offset = (page - 1) * PAGE_SIZE;
     const scopeAll = canAccessAll(reqUser);
 
@@ -216,11 +235,11 @@ class LeaveService {
 
     const where = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
 
-    const [rows, countRows] = await Promise.all([
+    const [rows, countRows, holidaySet] = await Promise.all([
       prismaClient.$queryRawUnsafe(
         `SELECT l.id, l.employeeId, e.employeeCode, e.name AS employeeName,
                 l.type, lt.displayName AS leaveTypeName, lt.code AS leaveTypeCode,
-                l.status, l.startDate, l.endDate, l.reason,
+                l.status, l.startDate, l.endDate, l.isHalfDay, l.totalDays, l.reason,
                 l.approverId, l.approverNote, l.createdAt, l.updatedAt
          FROM leaves l
          LEFT JOIN employees e ON e.id = l.employeeId
@@ -234,11 +253,16 @@ class LeaveService {
         `SELECT COUNT(*) AS total FROM leaves l ${where}`,
         ...params
       ),
+      loadHolidaySet(prismaClient),
     ]);
 
     const total = Number(countRows[0].total);
     return {
-      requests: rows,
+      requests: rows.map((r) => ({
+        ...r,
+        isHalfDay: Boolean(Number(r.isHalfDay)),
+        totalDays: computeLeaveDays(r, holidaySet),
+      })),
       pagination: { page, pageSize: PAGE_SIZE, total, pages: Math.ceil(total / PAGE_SIZE) },
     };
   }
@@ -264,6 +288,7 @@ class LeaveService {
       throw new AppError(AppErrorCodes.FORBIDDEN, 'You do not have permission to view leave tiles.', 403);
     }
     const prismaClient = getPrisma();
+    await LeaveService.ensureLeavesTypeColumn(prismaClient);
 
     const yearNum = Number(year) || new Date().getFullYear();
     const monthNum = Number(month) || new Date().getMonth() + 1;
@@ -282,21 +307,29 @@ class LeaveService {
       periodEnd = `${nextMonth.getUTCFullYear()}-${pad2(nextMonth.getUTCMonth() + 1)}-01`;
     }
 
-    const rows = await prismaClient.$queryRawUnsafe(
-      `SELECT l.id, l.employeeId, e.employeeCode, e.name AS employeeName,
-              l.type, COALESCE(lt.displayName, l.type) AS leaveTypeName, lt.code AS leaveTypeCode,
-              l.status, l.startDate, l.endDate, l.reason
-       FROM leaves l
-       LEFT JOIN employees e ON e.id = l.employeeId
-       LEFT JOIN leave_types lt ON BINARY lt.name = BINARY l.type
-       WHERE l.endDate >= ? AND l.startDate < ?
-       ORDER BY l.startDate ASC`,
-      periodStart,
-      periodEnd
-    );
+    const [rows, holidaySet] = await Promise.all([
+      prismaClient.$queryRawUnsafe(
+        `SELECT l.id, l.employeeId, e.employeeCode, e.name AS employeeName,
+                l.type, COALESCE(lt.displayName, l.type) AS leaveTypeName, lt.code AS leaveTypeCode,
+                l.status, l.startDate, l.endDate, l.isHalfDay, l.totalDays, l.reason
+         FROM leaves l
+         LEFT JOIN employees e ON e.id = l.employeeId
+         LEFT JOIN leave_types lt ON BINARY lt.name = BINARY l.type
+         WHERE l.endDate >= ? AND l.startDate < ?
+         ORDER BY l.startDate ASC`,
+        periodStart,
+        periodEnd
+      ),
+      loadHolidaySet(prismaClient),
+    ]);
 
     const byType = new Map();
-    for (const row of rows) {
+    for (const rawRow of rows) {
+      const row = {
+        ...rawRow,
+        isHalfDay: Boolean(Number(rawRow.isHalfDay)),
+        totalDays: computeLeaveDays(rawRow, holidaySet),
+      };
       const key = row.leaveTypeCode || row.type || 'OTHER';
       if (!byType.has(key)) {
         byType.set(key, {
@@ -328,35 +361,53 @@ class LeaveService {
 
   static async getPendingRequests(reqUser) {
     const prismaClient = getPrisma();
-    const rows = await prismaClient.$queryRawUnsafe(
-      `SELECT l.id, l.employeeId, e.employeeCode, e.name AS employeeName,
-              l.type, lt.displayName AS leaveTypeName, lt.code AS leaveTypeCode, l.startDate, l.endDate, l.reason, l.createdAt
-       FROM leaves l
-       LEFT JOIN employees e ON e.id = l.employeeId
-       LEFT JOIN leave_types lt ON BINARY lt.name = BINARY l.type
-        WHERE l.status = 'PENDING'
-       ORDER BY l.createdAt ASC`
-    );
-    return rows;
+    await LeaveService.ensureLeavesTypeColumn(prismaClient);
+    const [rows, holidaySet] = await Promise.all([
+      prismaClient.$queryRawUnsafe(
+        `SELECT l.id, l.employeeId, e.employeeCode, e.name AS employeeName,
+                l.type, lt.displayName AS leaveTypeName, lt.code AS leaveTypeCode,
+                l.startDate, l.endDate, l.isHalfDay, l.totalDays, l.reason, l.createdAt
+         FROM leaves l
+         LEFT JOIN employees e ON e.id = l.employeeId
+         LEFT JOIN leave_types lt ON BINARY lt.name = BINARY l.type
+          WHERE l.status = 'PENDING'
+         ORDER BY l.createdAt ASC`
+      ),
+      loadHolidaySet(prismaClient),
+    ]);
+    return rows.map((r) => ({
+      ...r,
+      isHalfDay: Boolean(Number(r.isHalfDay)),
+      totalDays: computeLeaveDays(r, holidaySet),
+    }));
   }
 
   static async getRequestById(reqUser, id) {
     const prismaClient = getPrisma();
-    const rows = await prismaClient.$queryRawUnsafe(
-      `SELECT l.id, l.employeeId, e.userId, e.employeeCode, e.name AS employeeName,
-              l.type, lt.displayName AS leaveTypeName, lt.code AS leaveTypeCode, l.status, l.startDate, l.endDate, l.reason,
-              l.approverId, l.approverNote, l.createdAt, l.updatedAt
-       FROM leaves l
-       LEFT JOIN employees e ON e.id = l.employeeId
-       LEFT JOIN leave_types lt ON BINARY lt.name = BINARY l.type
-        WHERE l.id = ?
-       LIMIT 1`,
-      id
-    );
+    await LeaveService.ensureLeavesTypeColumn(prismaClient);
+    const [rows, holidaySet] = await Promise.all([
+      prismaClient.$queryRawUnsafe(
+        `SELECT l.id, l.employeeId, e.userId, e.employeeCode, e.name AS employeeName,
+                l.type, lt.displayName AS leaveTypeName, lt.code AS leaveTypeCode, l.status,
+                l.startDate, l.endDate, l.isHalfDay, l.totalDays, l.reason,
+                l.approverId, l.approverNote, l.createdAt, l.updatedAt
+         FROM leaves l
+         LEFT JOIN employees e ON e.id = l.employeeId
+         LEFT JOIN leave_types lt ON BINARY lt.name = BINARY l.type
+          WHERE l.id = ?
+         LIMIT 1`,
+        id
+      ),
+      loadHolidaySet(prismaClient),
+    ]);
     if (!rows.length) {
       throw new AppError(AppErrorCodes.NOT_FOUND, 'Leave request not found.', 404);
     }
-    const record = rows[0];
+    const record = {
+      ...rows[0],
+      isHalfDay: Boolean(Number(rows[0].isHalfDay)),
+      totalDays: computeLeaveDays(rows[0], holidaySet),
+    };
     if (!canAccessAll(reqUser) && record.userId !== reqUser.id) {
       throw new AppError(AppErrorCodes.FORBIDDEN, 'You can only access your own leave records.', 403);
     }
@@ -373,16 +424,29 @@ class LeaveService {
     if (LeaveService._leavesTypeReady) return LeaveService._leavesTypeReady;
     LeaveService._leavesTypeReady = (async () => {
       const cols = await prismaClient.$queryRawUnsafe(
-        `SELECT DATA_TYPE FROM information_schema.COLUMNS
-         WHERE TABLE_SCHEMA = DATABASE() AND LOWER(TABLE_NAME) = 'leaves' AND LOWER(COLUMN_NAME) = 'type'
-         LIMIT 1`
+        `SELECT COLUMN_NAME, DATA_TYPE FROM information_schema.COLUMNS
+         WHERE TABLE_SCHEMA = DATABASE() AND LOWER(TABLE_NAME) = 'leaves'`
       );
-      const dataType = String(cols?.[0]?.DATA_TYPE || '').toLowerCase();
-      if (dataType === 'enum') {
+      const colMap = new Map(
+        (cols || []).map((c) => [String(c.COLUMN_NAME || '').toLowerCase(), String(c.DATA_TYPE || '').toLowerCase()])
+      );
+      if (colMap.get('type') === 'enum') {
         await prismaClient.$executeRawUnsafe(
           "ALTER TABLE leaves MODIFY COLUMN `type` VARCHAR(50) NOT NULL DEFAULT 'CASUAL'"
         );
         logger.warn('Converted leaves.type from ENUM to VARCHAR(50)');
+      }
+      if (!colMap.has('ishalfday')) {
+        await prismaClient.$executeRawUnsafe(
+          'ALTER TABLE leaves ADD COLUMN `isHalfDay` TINYINT(1) NOT NULL DEFAULT 0'
+        );
+        logger.warn('Added missing leaves.isHalfDay column');
+      }
+      if (!colMap.has('totaldays')) {
+        await prismaClient.$executeRawUnsafe(
+          'ALTER TABLE leaves ADD COLUMN `totalDays` DECIMAL(5,2) NULL DEFAULT NULL'
+        );
+        logger.warn('Added missing leaves.totalDays column');
       }
     })().catch((err) => {
       LeaveService._leavesTypeReady = null;
@@ -505,9 +569,9 @@ class LeaveService {
     let newLeaveId = null;
     await prismaClient.$transaction(async (tx) => {
       await tx.$executeRawUnsafe(
-        `INSERT INTO leaves (employeeId, type, status, startDate, endDate, reason, createdAt, updatedAt)
-         VALUES (?, ?, 'PENDING', ?, ?, ?, NOW(), NOW())`,
-        employeeId, typeName, start, end, reason
+        `INSERT INTO leaves (employeeId, type, status, startDate, endDate, isHalfDay, totalDays, reason, createdAt, updatedAt)
+         VALUES (?, ?, 'PENDING', ?, ?, ?, ?, ?, NOW(), NOW())`,
+        employeeId, typeName, start, end, isHalfDay ? 1 : 0, days, reason
       );
       const inserted = await tx.$queryRawUnsafe('SELECT LAST_INSERT_ID() AS id');
       newLeaveId = Number(inserted[0].id);
@@ -585,11 +649,7 @@ class LeaveService {
       if (typeRow.length) {
         const year = new Date(record.startDate).getFullYear();
         const holidaySet = await loadHolidaySet(tx);
-        const days = countWorkingDays(
-          new Date(record.startDate),
-          new Date(record.endDate),
-          holidaySet
-        );
+        const days = computeLeaveDays(record, holidaySet);
         await tx.$executeRawUnsafe(
           `UPDATE leave_balances
            SET reservedBalance = GREATEST(0, reservedBalance - ?), updatedAt = NOW()
@@ -640,11 +700,7 @@ class LeaveService {
       if (typeRow.length) {
         const year = new Date(record.startDate).getFullYear();
         const holidaySet = await loadHolidaySet(tx);
-        const days = countWorkingDays(
-          new Date(record.startDate),
-          new Date(record.endDate),
-          holidaySet
-        );
+        const days = computeLeaveDays(record, holidaySet);
 
         if (nextStatus === 'APPROVED') {
           await tx.$executeRawUnsafe(

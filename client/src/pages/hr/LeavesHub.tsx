@@ -235,9 +235,27 @@ export default function LeavesHubPage() {
   );
 }
 
+function formatDaysApplied(days: number): string {
+  const num = Math.round(Number(days) * 100) / 100;
+  if (!Number.isFinite(num) || num <= 0) return '—';
+  return `${num} ${num === 1 ? 'Day' : 'Days'}`;
+}
+
+function fallbackDaysFromRange(startDate: string, endDate: string, isHalfDay?: boolean): number {
+  if (isHalfDay) return 0.5;
+  const s = new Date(startDate);
+  const e = new Date(endDate || startDate);
+  if (Number.isNaN(s.getTime()) || Number.isNaN(e.getTime())) return 1;
+  const diff = Math.round((e.getTime() - s.getTime()) / 86400000) + 1;
+  return diff > 0 ? diff : 1;
+}
+
 function DrillRow({ request }: { request: LeaveTileRequest }) {
   const start = new Date(request.startDate).toLocaleDateString('en-IN', { day: '2-digit', month: 'short' });
   const end = new Date(request.endDate).toLocaleDateString('en-IN', { day: '2-digit', month: 'short' });
+  const days = request.totalDays != null && Number.isFinite(Number(request.totalDays))
+    ? Number(request.totalDays)
+    : fallbackDaysFromRange(request.startDate, request.endDate, request.isHalfDay);
   return (
     <li className="rounded-xl bg-slate-50 px-3 py-2">
       <div className="flex items-center justify-between gap-2">
@@ -246,7 +264,9 @@ function DrillRow({ request }: { request: LeaveTileRequest }) {
         </span>
         <StatusBadge tone={statusTone(request.status)}>{request.status}</StatusBadge>
       </div>
-      <p className="mt-1 text-[11px] text-slate-500">{start} → {end}</p>
+      <p className="mt-1 text-[11px] text-slate-500">
+        {start}{end !== start ? ` → ${end}` : ''} · <span className="font-medium text-slate-700">{formatDaysApplied(days)}</span>
+      </p>
     </li>
   );
 }
@@ -260,6 +280,7 @@ interface UnifiedRequestRow {
   typeLabel: string;
   startDate: string;
   endDate: string;
+  days: number;
   reason: string;
   status: string;
   createdAt: string;
@@ -282,18 +303,24 @@ function AllRequestsPane() {
         compoffService.listPendingCompOffLeaves().catch(() => []),
       ]);
 
-      const leaveRows: UnifiedRequestRow[] = ((leavesRes.requests || []) as unknown as LeaveTileRequest[]).map((r) => ({
-        key: `leave-${r.id}`,
-        id: String(r.id),
-        kind: 'LEAVE',
-        employeeName: r.employeeName || r.employeeCode || '—',
-        typeLabel: r.leaveTypeName || r.type || 'Leave',
-        startDate: r.startDate,
-        endDate: r.endDate,
-        reason: r.reason || '—',
-        status: r.status,
-        createdAt: (r as unknown as { createdAt?: string }).createdAt || r.startDate,
-      }));
+      const leaveRows: UnifiedRequestRow[] = ((leavesRes.requests || []) as unknown as LeaveTileRequest[]).map((r) => {
+        const days = r.totalDays != null && Number.isFinite(Number(r.totalDays)) && Number(r.totalDays) > 0
+          ? Number(r.totalDays)
+          : fallbackDaysFromRange(r.startDate, r.endDate, r.isHalfDay);
+        return {
+          key: `leave-${r.id}`,
+          id: String(r.id),
+          kind: 'LEAVE',
+          employeeName: r.employeeName || r.employeeCode || '—',
+          typeLabel: r.leaveTypeName || r.type || 'Leave',
+          startDate: r.startDate,
+          endDate: r.endDate,
+          days,
+          reason: r.reason || '—',
+          status: r.status,
+          createdAt: (r as unknown as { createdAt?: string }).createdAt || r.startDate,
+        };
+      });
 
       const wfhRows: UnifiedRequestRow[] = (wfhRes.requests || []).map((w) => {
         const wAny = w as unknown as { employeeName?: string; employeeCode?: string; isHalfDay?: boolean; createdAt?: string };
@@ -305,24 +332,29 @@ function AllRequestsPane() {
           typeLabel: wAny.isHalfDay ? 'WFH (Half Day)' : 'WFH (Full Day)',
           startDate: w.requestDate,
           endDate: w.requestDate,
+          days: wAny.isHalfDay ? 0.5 : 1,
           reason: w.reason || '—',
           status: w.status,
           createdAt: wAny.createdAt || w.requestDate,
         };
       });
 
-      const compOffRows: UnifiedRequestRow[] = (compoffRes || []).map((c) => ({
-        key: `compoff-${c.id}`,
-        id: String(c.id),
-        kind: 'COMPOFF',
-        employeeName: c.employeeName || c.employeeCode || '—',
-        typeLabel: c.isHalfDay ? 'Comp-Off (0.5 day)' : `Comp-Off (${c.totalDays} day${c.totalDays === 1 ? '' : 's'})`,
-        startDate: c.startDate,
-        endDate: c.endDate,
-        reason: c.reason || '—',
-        status: c.status,
-        createdAt: c.createdAt || c.startDate,
-      }));
+      const compOffRows: UnifiedRequestRow[] = (compoffRes || []).map((c) => {
+        const days = c.isHalfDay ? 0.5 : (Number(c.totalDays) > 0 ? Number(c.totalDays) : fallbackDaysFromRange(c.startDate, c.endDate, c.isHalfDay));
+        return {
+          key: `compoff-${c.id}`,
+          id: String(c.id),
+          kind: 'COMPOFF',
+          employeeName: c.employeeName || c.employeeCode || '—',
+          typeLabel: c.isHalfDay ? 'Comp-Off (0.5 day)' : `Comp-Off (${c.totalDays} day${c.totalDays === 1 ? '' : 's'})`,
+          startDate: c.startDate,
+          endDate: c.endDate,
+          days,
+          reason: c.reason || '—',
+          status: c.status,
+          createdAt: c.createdAt || c.startDate,
+        };
+      });
 
       const combined = [...compOffRows, ...wfhRows, ...leaveRows].sort((a, b) => {
         if (a.status === 'PENDING' && b.status !== 'PENDING') return -1;
@@ -425,6 +457,7 @@ function AllRequestsPane() {
                 <th className="px-4 py-2.5 text-[11px] font-semibold uppercase tracking-wide text-slate-400">Type</th>
                 <th className="px-4 py-2.5 text-[11px] font-semibold uppercase tracking-wide text-slate-400">Dates</th>
                 <th className="px-4 py-2.5 text-[11px] font-semibold uppercase tracking-wide text-slate-400">Reason</th>
+                <th className="px-4 py-2.5 text-[11px] font-semibold uppercase tracking-wide text-slate-400">Days</th>
                 <th className="px-4 py-2.5 text-[11px] font-semibold uppercase tracking-wide text-slate-400">Status</th>
                 <th className="px-4 py-2.5 text-[11px] font-semibold uppercase tracking-wide text-slate-400">Actions</th>
               </tr>
@@ -439,6 +472,9 @@ function AllRequestsPane() {
                     {r.endDate !== r.startDate ? ` → ${formatISTDay(r.endDate)}` : ''}
                   </td>
                   <td className="px-4 py-3 text-slate-500 max-w-xs truncate" title={r.reason}>{r.reason}</td>
+                  <td className="px-4 py-3 font-medium text-slate-700 whitespace-nowrap tabular-nums">
+                    {formatDaysApplied(r.days)}
+                  </td>
                   <td className="px-4 py-3">
                     <StatusBadge tone={statusTone(r.status)}>{r.status}</StatusBadge>
                   </td>

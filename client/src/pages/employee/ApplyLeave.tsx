@@ -71,7 +71,7 @@ export default function EmployeeApplyLeavePage() {
     // strings, so coerce to Number before comparing or formatting.
     const balance = balances.find((b) => b.leaveTypeId === form.leaveTypeId);
     if (balance && form.startDate && form.endDate) {
-      const days = daysBetween(form.startDate, form.endDate);
+      const days = form.isHalfDay ? 0.5 : daysBetween(form.startDate, form.endDate);
       const available = Number(balance.availableBalance) || 0;
       if (available < days) {
         newErrors.leaveTypeId = `Insufficient balance (${available.toFixed(2)} days available).`;
