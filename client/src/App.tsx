@@ -65,6 +65,7 @@ import EmployeeNotifications from './pages/employee/Notifications';
 // Shared pages
 import NotFound from './pages/shared/NotFound';
 import Unauthorized from './pages/shared/Unauthorized';
+import AppVersionWatcher from './components/shared/AppVersionWatcher';
 
 function HomeRedirect() {
   const { isAuthenticated, user } = useAuth();
@@ -85,6 +86,7 @@ function HomeRedirect() {
 function App() {
   return (
     <BrowserRouter>
+      <AppVersionWatcher />
       <AuthProvider>
         <ToastProvider>
           <Routes>

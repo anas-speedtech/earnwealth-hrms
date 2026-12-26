@@ -36,6 +36,14 @@ app.use(express.urlencoded({ extended: true, limit: '1mb' }));
 const requestLogger = require('./middleware/request-logger');
 app.use(requestLogger);
 
+// Prevent browsers and intermediate proxies from caching dynamic API responses.
+app.use('/api', (_req, res, next) => {
+  res.set('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+  res.set('Pragma', 'no-cache');
+  res.set('Expires', '0');
+  next();
+});
+
 // Health check
 app.get('/api/health', (_req, res) => {
   res.json({ status: 'ok', timestamp: new Date().toISOString() });

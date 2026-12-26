@@ -428,8 +428,19 @@ class LeaveService {
          WHERE TABLE_SCHEMA = DATABASE() AND LOWER(TABLE_NAME) = 'leaves'`
       );
       const colMap = new Map(
-        (cols || []).map((c) => [String(c.COLUMN_NAME || '').toLowerCase(), String(c.DATA_TYPE || '').toLowerCase()])
+        (cols || []).map((c) => [
+          String(c.COLUMN_NAME ?? c.column_name ?? '').toLowerCase(),
+          String(c.DATA_TYPE ?? c.data_type ?? '').toLowerCase(),
+        ])
       );
+      const addColumnSafe = async (sql, colLabel) => {
+        try {
+          await prismaClient.$executeRawUnsafe(sql);
+          logger.warn(`Added missing leaves.${colLabel} column`);
+        } catch (err) {
+          if (!/Duplicate column/i.test(String(err?.message || ''))) throw err;
+        }
+      };
       if (colMap.get('type') === 'enum') {
         await prismaClient.$executeRawUnsafe(
           "ALTER TABLE leaves MODIFY COLUMN `type` VARCHAR(50) NOT NULL DEFAULT 'CASUAL'"
@@ -437,16 +448,16 @@ class LeaveService {
         logger.warn('Converted leaves.type from ENUM to VARCHAR(50)');
       }
       if (!colMap.has('ishalfday')) {
-        await prismaClient.$executeRawUnsafe(
-          'ALTER TABLE leaves ADD COLUMN `isHalfDay` TINYINT(1) NOT NULL DEFAULT 0'
+        await addColumnSafe(
+          'ALTER TABLE leaves ADD COLUMN `isHalfDay` TINYINT(1) NOT NULL DEFAULT 0',
+          'isHalfDay'
         );
-        logger.warn('Added missing leaves.isHalfDay column');
       }
       if (!colMap.has('totaldays')) {
-        await prismaClient.$executeRawUnsafe(
-          'ALTER TABLE leaves ADD COLUMN `totalDays` DECIMAL(5,2) NULL DEFAULT NULL'
+        await addColumnSafe(
+          'ALTER TABLE leaves ADD COLUMN `totalDays` DECIMAL(5,2) NULL DEFAULT NULL',
+          'totalDays'
         );
-        logger.warn('Added missing leaves.totalDays column');
       }
     })().catch((err) => {
       LeaveService._leavesTypeReady = null;
