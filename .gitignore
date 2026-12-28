@@ -55,3 +55,6 @@ tmp/
 
 # Local PowerShell deploy/push helper (never push to server)
 push-all.ps1
+
+# Unrelated local skill exports
+leads/
