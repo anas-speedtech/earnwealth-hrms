@@ -219,26 +219,28 @@ export default function HRAttendancePage() {
   //    day (full-day leave, WFH, or an un-imported day) — the employee can
   //    still update the punch times from their own Attendance page.
   const renderDayCell = (cell: MatrixDay) => {
+    const BOX = 'mx-auto flex h-[3.25rem] w-[3.25rem] flex-col items-center justify-center gap-0.5 overflow-hidden rounded-md px-1 py-0.5 text-center';
+
     if (cell.onLeave) {
       if (cell.leaveHalfDay) {
         if (cell.onWfh) {
           return (
-            <div className="flex h-full min-h-[2.75rem] flex-col items-center justify-center rounded-sm border border-rose-300 bg-gradient-to-b from-sky-100 to-rose-100 px-1 py-1 text-center">
+            <div className={`${BOX} border border-rose-300 bg-gradient-to-b from-sky-100 to-rose-100`}>
               <span className="text-[9px] font-semibold leading-tight text-sky-900">WFH</span>
               <span className="text-[9px] font-semibold leading-tight text-rose-800">L (0.5)</span>
             </div>
           );
         }
         return (
-          <div className="flex min-h-[2.75rem] flex-col items-center justify-center rounded-sm bg-rose-400 px-1 py-1 text-white">
-            {cell.in && <span className="text-[9px] leading-tight tabular-nums">{cell.in}</span>}
-            <span className="text-[10px] font-semibold leading-tight">Leave 0.5</span>
+          <div className={`${BOX} bg-rose-400 text-white`}>
+            {cell.in && <span className="block text-[9px] leading-tight tabular-nums">{cell.in}</span>}
+            <span className="text-[9px] font-semibold leading-tight">Leave 0.5</span>
           </div>
         );
       }
       return (
-        <div className="flex h-full min-h-[2.75rem] items-center justify-center rounded-sm bg-red-500 px-1 py-1">
-          <span className="text-[11px] font-medium leading-tight text-white">Leave</span>
+        <div className={`${BOX} bg-red-500`}>
+          <span className="text-[10px] font-semibold leading-tight text-white">Leave</span>
         </div>
       );
     }
@@ -246,47 +248,51 @@ export default function HRAttendancePage() {
     if (cell.status === 'WFH' || cell.status === 'CO') {
       const isWfh = cell.status === 'WFH';
       return (
-        <div className={`flex h-full min-h-[2.75rem] items-center justify-center rounded-sm px-1 py-1 ${isWfh ? 'bg-sky-100 text-sky-800' : 'bg-violet-100 text-violet-800'}`}>
-          <span className="text-[10px] font-semibold">{cell.status}</span>
+        <div className={`${BOX} ${isWfh ? 'bg-sky-100 text-sky-800' : 'bg-violet-100 text-violet-800'}`}>
+          <span className="text-[10px] font-semibold leading-tight">{cell.status}</span>
         </div>
       );
     }
 
     if (cell.status === 'LWP') {
       return (
-        <div className="flex min-h-[2.75rem] flex-col justify-between rounded-sm bg-rose-100 px-1.5 py-1 text-rose-800">
-          <div className="space-y-px text-[10px] leading-tight tabular-nums">
-            {cell.in && <span>{cell.in}</span>}
-            {cell.out && <span>{cell.out}</span>}
-          </div>
-          <span className="text-[10px] font-semibold">LWP</span>
+        <div className={`${BOX} bg-rose-100 text-rose-800`}>
+          {(cell.in || cell.out) && (
+            <div className="text-[10px] leading-[1.15] tabular-nums">
+              {cell.in && <span className="block">{cell.in}</span>}
+              {cell.out && <span className="block">{cell.out}</span>}
+            </div>
+          )}
+          <span className="text-[9px] font-semibold leading-tight">LWP</span>
         </div>
       );
     }
 
     if (cell.compOffEligible) {
       return (
-        <div className="flex min-h-[2.75rem] flex-col justify-between rounded-sm bg-violet-100 px-1.5 py-1 text-violet-900">
-          <div className="space-y-px text-[10px] leading-tight tabular-nums">
-            {cell.in && <span>{cell.in}</span>}
-            {cell.out && <span>{cell.out}</span>}
-          </div>
-          <span className="rounded-sm bg-violet-200/70 px-1 text-[9px] font-semibold text-violet-700">CO</span>
+        <div className={`${BOX} bg-violet-100 text-violet-900`}>
+          {(cell.in || cell.out) && (
+            <div className="text-[10px] leading-[1.15] tabular-nums">
+              {cell.in && <span className="block">{cell.in}</span>}
+              {cell.out && <span className="block">{cell.out}</span>}
+            </div>
+          )}
+          <span className="rounded-sm bg-violet-200/80 px-1 text-[8px] font-semibold leading-tight text-violet-800">CO</span>
         </div>
       );
     }
 
     if (cell.isOffDay && !cell.hasPunch) {
       return (
-        <div className="flex h-full min-h-[2.75rem] items-center justify-center rounded-sm bg-slate-100 px-1 py-1 text-slate-500">
-          <span className="text-[10px] font-semibold">WO</span>
+        <div className={`${BOX} bg-slate-100 text-slate-500`}>
+          <span className="text-[10px] font-semibold leading-tight">WO</span>
         </div>
       );
     }
 
     if (!cell.hasPunch) {
       return (
-        <div className="min-h-[2.75rem] rounded-sm border border-dashed border-slate-200" />
+        <div className={`${BOX} border border-dashed border-slate-200`} />
       );
     }
 
@@ -303,7 +309,7 @@ export default function HRAttendancePage() {
 
     return (
       <div
-        className={`flex min-h-[2.75rem] flex-col justify-between rounded-sm px-1.5 py-1 ${
+        className={`${BOX} ${
           isFhdl
             ? 'bg-orange-100 text-orange-900'
             : isShdl
@@ -313,22 +319,24 @@ export default function HRAttendancePage() {
                 : 'bg-emerald-100 text-emerald-900'
         }`}
       >
-        <div className="space-y-px text-[10px] leading-tight tabular-nums">
+        <div className="text-[10px] leading-[1.15] tabular-nums">
           {cell.in && <span className="block">{cell.in}</span>}
           {cell.out && <span className="block">{cell.out}</span>}
         </div>
-        <div className="flex flex-wrap gap-0.5">
-          {(isFhdl || isShdl) && cell.halfDayTags.map((tag) => (
-            <span key={tag} className={`rounded-sm px-1 text-[9px] font-semibold ${isShdl ? 'bg-amber-200/70 text-amber-700' : 'bg-orange-200/70 text-orange-700'}`}>
-              {tag}
-            </span>
-          ))}
-          {manualTag && (
-            <span className="rounded-sm bg-cyan-600/15 px-1 text-[8px] font-semibold text-cyan-800">
-              {manualTag}
-            </span>
-          )}
-        </div>
+        {((isFhdl || isShdl) || manualTag) && (
+          <div className="flex flex-wrap items-center justify-center gap-0.5">
+            {(isFhdl || isShdl) && cell.halfDayTags.map((tag) => (
+              <span key={tag} className={`rounded-sm px-1 text-[8px] font-semibold leading-tight ${isShdl ? 'bg-amber-200/80 text-amber-800' : 'bg-orange-200/80 text-orange-800'}`}>
+                {tag}
+              </span>
+            ))}
+            {manualTag && (
+              <span className="rounded-sm bg-cyan-600/15 px-1 text-[8px] font-semibold leading-tight text-cyan-800">
+                {manualTag}
+              </span>
+            )}
+          </div>
+        )}
       </div>
     );
   };
@@ -486,7 +494,7 @@ export default function HRAttendancePage() {
                         Emp Name
                       </th>
                       {dayNumbers.map((d) => (
-                        <th key={d} className="min-w-[2.5rem] px-1 py-2.5 text-center text-[11px] font-semibold text-slate-400">
+                        <th key={d} className="w-[3.5rem] min-w-[3.5rem] max-w-[3.5rem] px-0.5 py-2.5 text-center text-[11px] font-semibold text-slate-400">
                           {d}
                         </th>
                       ))}
@@ -518,7 +526,7 @@ export default function HRAttendancePage() {
                               });
                             }}
                             onMouseLeave={() => setHoveredCell(null)}
-                            className={`min-w-[2.5rem] cursor-pointer px-0.5 py-1 ${cell.hrLocked ? 'ring-2 ring-inset ring-slate-500/60' : 'hover:ring-2 hover:ring-inset hover:ring-cyan-400/50'}`}
+                            className={`w-[3.5rem] min-w-[3.5rem] max-w-[3.5rem] cursor-pointer px-0.5 py-1 align-middle ${cell.hrLocked ? 'ring-2 ring-inset ring-slate-500/60' : 'hover:ring-2 hover:ring-inset hover:ring-cyan-400/50'}`}
                           >
                             {renderDayCell(cell)}
                           </td>

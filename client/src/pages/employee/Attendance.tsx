@@ -281,7 +281,7 @@ export default function EmployeeAttendancePage() {
                   {dayNumbers.map((d) => {
                     const meta = matrix.days[d - 1];
                     return (
-                      <th key={d} className={`min-w-[2.5rem] px-1 py-2.5 text-center text-[11px] font-semibold ${meta?.isOffDay ? (meta.holidayName ? 'text-red-400' : 'text-slate-400') : 'text-slate-400'}`}>
+                      <th key={d} className={`w-[3.5rem] min-w-[3.5rem] max-w-[3.5rem] px-0.5 py-2.5 text-center text-[11px] font-semibold ${meta?.isOffDay ? (meta.holidayName ? 'text-red-400' : 'text-slate-400') : 'text-slate-400'}`}>
                         {d}
                       </th>
                     );
@@ -297,7 +297,7 @@ export default function EmployeeAttendancePage() {
                     {matrix.employee.name || user?.email}
                   </td>
                   {matrix.days.map((cell) => (
-                    <td key={cell.day} className="min-w-[2.5rem] px-0.5 py-1">
+                    <td key={cell.day} className="w-[3.5rem] min-w-[3.5rem] max-w-[3.5rem] px-0.5 py-1 align-middle">
                       {renderDayCell(cell, () => openDayEditor(cell))}
                     </td>
                   ))}
@@ -506,7 +506,7 @@ function getLeaveTheme(leaveType?: string | null): { cell: string; text: string;
 // editor.
 function renderDayCell(cell: MyMatrixDay, onOpen: () => void) {
   const base =
-    'group relative flex h-11 w-full flex-col items-center justify-center rounded-md border text-center transition';
+    'group relative mx-auto flex h-[3.25rem] w-[3.25rem] flex-col items-center justify-center overflow-hidden rounded-md border px-0.5 text-center transition';
 
   // Approved leave day (colored by leave type: SL, CL, PL/EL, CO, LWP).
   if (cell.onLeave || cell.status === 'L') {
