@@ -214,6 +214,12 @@ export const leaveService = {
     return data;
   },
 
+  // HR/Admin/SuperAdmin: Update applied days on a leave request & reconcile balance
+  async updateRequestDays(requestId: string, totalDays: number): Promise<LeaveRequestItem> {
+    const { data } = await api.patch<LeaveRequestItem>(`/leaves/${requestId}/days`, { totalDays });
+    return data;
+  },
+
   // Admin/HR/SuperAdmin: List all leave types
   async getAllLeaveTypes(): Promise<LeaveTypeItem[]> {
     const { data } = await api.get<LeaveTypeItem[]>('/leave-types');

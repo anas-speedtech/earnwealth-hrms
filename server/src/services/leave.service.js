@@ -745,6 +745,74 @@ class LeaveService {
     return LeaveService.getRequestById(reqUser, id);
   }
 
+  /**
+   * Allows HR Admin / Super Admin to correct the applied day count on a leave
+   * record (e.g. changing a legacy half-day leave from 1 Day -> 0.5 Days) and
+   * reconciles the employee's leave balance by the delta.
+   */
+  static async updateLeaveDays(reqUser, id, { totalDays }) {
+    if (!canAccessAll(reqUser)) {
+      throw new AppError(AppErrorCodes.FORBIDDEN, 'Only HR Admin or Super Admin can update leave days.', 403);
+    }
+    const newDays = Math.round(Number(totalDays) * 100) / 100;
+    if (!Number.isFinite(newDays) || newDays <= 0 || newDays > 365) {
+      throw new AppError(AppErrorCodes.VALIDATION_ERROR, 'Total days must be a positive number (e.g. 0.5, 1, 2.5).', 400);
+    }
+
+    const prismaClient = getPrisma();
+    await LeaveService.ensureLeavesTypeColumn(prismaClient);
+    const record = await LeaveService.getRequestById(reqUser, id);
+    const oldDays = Number(record.totalDays) || 1;
+    const delta = Math.round((newDays - oldDays) * 100) / 100;
+    const isHalfDay = newDays === 0.5 ? 1 : 0;
+
+    await prismaClient.$transaction(async (tx) => {
+      await tx.$executeRawUnsafe(
+        'UPDATE leaves SET totalDays = ?, isHalfDay = ?, updatedAt = NOW() WHERE id = ?',
+        newDays, isHalfDay, id
+      );
+
+      if (delta !== 0 && ['APPROVED', 'PENDING'].includes(record.status)) {
+        const typeRow = await tx.$queryRawUnsafe(
+          'SELECT id FROM leave_types WHERE BINARY name = BINARY ? LIMIT 1',
+          record.type
+        );
+        if (typeRow.length) {
+          const year = new Date(record.startDate).getFullYear();
+          const balRows = await tx.$queryRawUnsafe(
+            `SELECT id, openingBalance, accruedBalance, usedBalance, reservedBalance
+             FROM leave_balances
+             WHERE employeeId = ? AND leaveTypeId = ? AND year = ?
+             LIMIT 1`,
+            record.employeeId, typeRow[0].id, year
+          );
+          if (balRows.length) {
+            const bal = balRows[0];
+            const opening = Number(bal.openingBalance || 0);
+            const accrued = Number(bal.accruedBalance || 0);
+            let used = Number(bal.usedBalance || 0);
+            let reserved = Number(bal.reservedBalance || 0);
+            if (record.status === 'APPROVED') {
+              used = Math.max(0, Math.round((used + delta) * 100) / 100);
+            } else if (record.status === 'PENDING') {
+              reserved = Math.max(0, Math.round((reserved + delta) * 100) / 100);
+            }
+            const available = Math.max(0, Math.round((opening + accrued - used - reserved) * 100) / 100);
+            await tx.$executeRawUnsafe(
+              `UPDATE leave_balances
+               SET usedBalance = ?, reservedBalance = ?, availableBalance = ?, updatedAt = NOW()
+               WHERE id = ?`,
+              used, reserved, available, bal.id
+            );
+          }
+        }
+      }
+    });
+
+    logger.info('Leave days updated by HR', { leaveId: id, oldDays, newDays, delta, by: reqUser.id });
+    return LeaveService.getRequestById(reqUser, id);
+  }
+
   // ---- Admin: manage types ----
 
   static async createLeaveType(reqUser, payload) {

@@ -4025,18 +4025,23 @@ class PayrollService {
       if (day.status === 'WFH') return total + (day.wfhHalfDay ? 0.5 : 1);
       if (day.status === 'CO') return total + (day.compOffHalfDay ? 0.5 : 1);
       if (day.status === 'FHDL' || day.status === 'SHDL' || day.status === 'H') return total + 0.5;
+      if (day.status === 'L' && day.leaveHalfDay && (day.onWfh || day.onCompOff || day.hasPunch)) {
+        return total + 0.5;
+      }
       return total;
     }, 0);
     const isUnpaidLeave = (day) => Boolean(day.isUnpaidLeave) || /UNPAID|LWP|LOSS/i.test(String(day.leaveType || ''));
-    const paidLeave = working.filter((day) => day.status === 'L' && !isUnpaidLeave(day)).length;
-    const unpaidLeaveDays = working.filter((day) => day.status === 'L' && isUnpaidLeave(day)).length;
-    const plDays = working.filter((day) => day.status === 'L' && /^(PRIVILEGE|PL)$/i.test(String(day.leaveType || ''))).length;
-    const slDays = working.filter((day) => day.status === 'L' && /^(SICK|SL)$/i.test(String(day.leaveType || ''))).length;
+    const leaveWeight = (day) => (day.leaveHalfDay ? 0.5 : 1);
+    const paidLeave = working.reduce((sum, day) => sum + (day.status === 'L' && !isUnpaidLeave(day) ? leaveWeight(day) : 0), 0);
+    const unpaidLeaveDays = working.reduce((sum, day) => sum + (day.status === 'L' && isUnpaidLeave(day) ? leaveWeight(day) : 0), 0);
+    const plDays = working.reduce((sum, day) => sum + (day.status === 'L' && /^(PRIVILEGE|PL)$/i.test(String(day.leaveType || '')) ? leaveWeight(day) : 0), 0);
+    const slDays = working.reduce((sum, day) => sum + (day.status === 'L' && /^(SICK|SL)$/i.test(String(day.leaveType || '')) ? leaveWeight(day) : 0), 0);
     const coDays = working.reduce((sum, day) => sum + (day.status === 'CO' ? (day.compOffHalfDay ? 0.5 : 1) : 0), 0);
     const halfDays = working.filter(
       (day) => ['FHDL', 'SHDL', 'H'].includes(day.status)
         || (day.status === 'WFH' && day.wfhHalfDay)
         || (day.status === 'CO' && day.compOffHalfDay)
+        || (day.status === 'L' && day.leaveHalfDay)
     ).length;
     const totalCalendarDays = allDays.length;
     const rawLop = Math.max(0, working.length - present - paidLeave);

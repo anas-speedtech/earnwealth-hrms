@@ -115,6 +115,7 @@ export interface MatrixDay {
   compOffEligible: boolean;
   hasPunch: boolean;
   leaveType?: string | null;
+  leaveHalfDay?: boolean;
 }
 
 export interface MatrixRow {

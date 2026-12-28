@@ -168,8 +168,12 @@ class AttendanceService {
     const istMonthStart = new Date(Date.UTC(yearNum, monthNum - 1, 1, 0, 0, 0));
     const istMonthEnd = new Date(Date.UTC(yearNum, monthNum, 1, 0, 0, 0) - 1);
     const leafFilterAliased = employeeId != null ? ' AND l.employeeId = ?' : '';
+    try {
+      const { LeaveService } = require('./leave.service');
+      await LeaveService.ensureLeavesTypeColumn(prisma);
+    } catch { /* non-fatal if mock prisma */ }
     const leaves = await prisma.$queryRawUnsafe(
-      `SELECT l.employeeId, l.type, l.startDate, l.endDate, l.status,
+      `SELECT l.employeeId, l.type, l.startDate, l.endDate, l.status, l.isHalfDay, l.totalDays,
               lt.classification AS leaveClassification
        FROM leaves l
        LEFT JOIN leave_types lt ON BINARY lt.name = BINARY l.type
@@ -231,8 +235,10 @@ class AttendanceService {
       const map = leaveDays.get(empKey);
       const leaveType = String(row.type || 'LEAVE').toUpperCase();
       const unpaid = String(row.leaveClassification || '').toUpperCase() === 'UNPAID' || /UNPAID|LWP|LOSS/i.test(leaveType);
+      const isHalfDay = Boolean(Number(row.isHalfDay))
+        || (row.totalDays != null && Number(row.totalDays) > 0 && Number(row.totalDays) < 1);
       for (let d = clampedStart.getUTCDate(); d <= clampedEnd.getUTCDate(); d++) {
-        map.set(d, { type: leaveType, unpaid });
+        map.set(d, { type: leaveType, unpaid, isHalfDay });
       }
     }
 
@@ -420,6 +426,7 @@ class AttendanceService {
           status,
           onLeave,
           leaveType,
+          leaveHalfDay: Boolean(leaveInfo?.isHalfDay),
           isUnpaidLeave,
           onWfh,
           wfhHalfDay: Boolean(wfhInfo?.isHalfDay),

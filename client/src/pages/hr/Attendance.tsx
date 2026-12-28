@@ -220,6 +220,22 @@ export default function HRAttendancePage() {
   //    still update the punch times from their own Attendance page.
   const renderDayCell = (cell: MatrixDay) => {
     if (cell.onLeave) {
+      if (cell.leaveHalfDay) {
+        if (cell.onWfh) {
+          return (
+            <div className="flex h-full min-h-[2.75rem] flex-col items-center justify-center rounded-sm border border-rose-300 bg-gradient-to-b from-sky-100 to-rose-100 px-1 py-1 text-center">
+              <span className="text-[9px] font-semibold leading-tight text-sky-900">WFH</span>
+              <span className="text-[9px] font-semibold leading-tight text-rose-800">L (0.5)</span>
+            </div>
+          );
+        }
+        return (
+          <div className="flex min-h-[2.75rem] flex-col items-center justify-center rounded-sm bg-rose-400 px-1 py-1 text-white">
+            {cell.in && <span className="text-[9px] leading-tight tabular-nums">{cell.in}</span>}
+            <span className="text-[10px] font-semibold leading-tight">Leave 0.5</span>
+          </div>
+        );
+      }
       return (
         <div className="flex h-full min-h-[2.75rem] items-center justify-center rounded-sm bg-red-500 px-1 py-1">
           <span className="text-[11px] font-medium leading-tight text-white">Leave</span>
@@ -319,6 +335,12 @@ export default function HRAttendancePage() {
 
   const getPayrollStatusInfo = (cell: MatrixDay): { label: string; tone: string } => {
     if (cell.onLeave) {
+      if (cell.leaveHalfDay) {
+        if (cell.onWfh || cell.hasPunch) {
+          return { label: 'Half-Day Leave + Worked (Payable)', tone: 'text-emerald-700 bg-emerald-50 ring-emerald-200' };
+        }
+        return { label: 'Half-Day Leave (0.5 Day)', tone: 'text-amber-700 bg-amber-50 ring-amber-200' };
+      }
       return { label: 'Leave (as per leave type)', tone: 'text-rose-700 bg-rose-50 ring-rose-200' };
     }
     if (cell.status === 'P') {
