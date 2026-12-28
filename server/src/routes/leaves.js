@@ -220,18 +220,6 @@ router.post('/leaves/:id/reject', authenticate, authorize(Role.SUPER_ADMIN, Role
   }
 });
 
-// Update applied days on a leave request (HR / Super Admin) and reconcile balance
-router.patch('/leaves/:id/days', authenticate, authorize(Role.SUPER_ADMIN, Role.HR_ADMIN), validateBody(z.object({
-  totalDays: z.coerce.number().positive('Days must be greater than zero.').max(365),
-})), async (req, res, next) => {
-  try {
-    const result = await LeaveService.updateLeaveDays(req.user, req.params.id, { totalDays: req.body.totalDays });
-    res.json(result);
-  } catch (err) {
-    next(err);
-  }
-});
-
 // ============ LEAVE TYPE MANAGEMENT ============
 
 // List all leave types (admin)

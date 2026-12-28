@@ -1,6 +1,6 @@
 import { useState, useEffect, useMemo } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { CalendarX2, Pencil } from 'lucide-react';
+import { CalendarX2 } from 'lucide-react';
 import DashboardShell from '../../components/layout/DashboardShell';
 import Header from '../../components/layout/Header';
 import { useAuth } from '../../contexts/AuthContext';
@@ -293,9 +293,6 @@ function AllRequestsPane() {
   const [actingKey, setActingKey] = useState<string | null>(null);
   const [rejectTarget, setRejectTarget] = useState<UnifiedRequestRow | null>(null);
   const [rejectReason, setRejectReason] = useState('');
-  const [editDaysTarget, setEditDaysTarget] = useState<UnifiedRequestRow | null>(null);
-  const [editDaysValue, setEditDaysValue] = useState('');
-  const [editDaysBusy, setEditDaysBusy] = useState(false);
 
   const loadAll = async () => {
     setLoading(true);
@@ -413,27 +410,6 @@ function AllRequestsPane() {
     }
   };
 
-  const handleSaveDays = async () => {
-    if (!editDaysTarget) return;
-    const val = Number(editDaysValue);
-    if (!Number.isFinite(val) || val <= 0 || val > 365) {
-      toast.error('Enter a valid positive number of days (e.g. 0.5, 1, 2.5).');
-      return;
-    }
-    setEditDaysBusy(true);
-    try {
-      await leaveService.updateRequestDays(editDaysTarget.id, val);
-      toast.success(`Updated to ${formatDaysApplied(val)} and reconciled leave balance.`);
-      setEditDaysTarget(null);
-      await loadAll();
-    } catch (err) {
-      const msg = (err as { response?: { data?: { error?: { message?: string } } } })?.response?.data?.error?.message || 'Failed to update leave days.';
-      toast.error(msg);
-    } finally {
-      setEditDaysBusy(false);
-    }
-  };
-
   const visibleRows = kindFilter === 'ALL' ? rows : rows.filter((r) => r.kind === kindFilter);
 
   if (loading)
@@ -497,22 +473,7 @@ function AllRequestsPane() {
                   </td>
                   <td className="px-4 py-3 text-slate-500 max-w-xs truncate" title={r.reason}>{r.reason}</td>
                   <td className="px-4 py-3 font-medium text-slate-700 whitespace-nowrap tabular-nums">
-                    <div className="inline-flex items-center gap-1.5">
-                      <span>{formatDaysApplied(r.days)}</span>
-                      {r.kind === 'LEAVE' && (r.status === 'PENDING' || r.status === 'APPROVED') && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setEditDaysTarget(r);
-                            setEditDaysValue(String(r.days));
-                          }}
-                          title="Edit applied days (e.g. 0.5 for half day) and adjust leave balance"
-                          className="rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-cyan-700 transition"
-                        >
-                          <Pencil size={12} />
-                        </button>
-                      )}
-                    </div>
+                    {formatDaysApplied(r.days)}
                   </td>
                   <td className="px-4 py-3">
                     <StatusBadge tone={statusTone(r.status)}>{r.status}</StatusBadge>
@@ -573,56 +534,6 @@ function AllRequestsPane() {
             className="w-full rounded-lg border border-slate-200 p-2.5 text-[13px] text-slate-900 outline-none focus:border-cyan-500"
           />
         </div>
-      </Modal>
-
-      <Modal
-        isOpen={editDaysTarget !== null}
-        onClose={() => setEditDaysTarget(null)}
-        title="Edit Applied Leave Days"
-        size="sm"
-        footer={
-          <>
-            <Button variant="secondary" onClick={() => setEditDaysTarget(null)}>Cancel</Button>
-            <Button onClick={() => void handleSaveDays()} isLoading={editDaysBusy}>Save Days</Button>
-          </>
-        }
-      >
-        {editDaysTarget && (
-          <div className="space-y-3">
-            <p className="text-[13px] text-slate-600">
-              Update days for <span className="font-medium text-slate-900">{editDaysTarget.employeeName}</span> ({editDaysTarget.typeLabel}, {formatISTDay(editDaysTarget.startDate)}).
-              Any difference will automatically be adjusted in their leave balance.
-            </p>
-            <div className="flex items-center gap-2">
-              {[0.5, 1].map((preset) => (
-                <button
-                  key={preset}
-                  type="button"
-                  onClick={() => setEditDaysValue(String(preset))}
-                  className={`rounded-lg border px-3 py-1.5 text-[12px] font-medium transition ${
-                    Number(editDaysValue) === preset
-                      ? 'border-cyan-500 bg-cyan-50 text-cyan-800'
-                      : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
-                  }`}
-                >
-                  {formatDaysApplied(preset)}
-                </button>
-              ))}
-            </div>
-            <div>
-              <label className="mb-1 block text-[12px] font-medium text-slate-600">Number of Days</label>
-              <input
-                type="number"
-                step="0.5"
-                min="0.5"
-                max="365"
-                value={editDaysValue}
-                onChange={(e) => setEditDaysValue(e.target.value)}
-                className="h-9 w-full rounded-lg border border-slate-200 px-3 text-[13px] text-slate-900 outline-none focus:border-cyan-500 focus:ring-4 focus:ring-cyan-500/10"
-              />
-            </div>
-          </div>
-        )}
       </Modal>
     </div>
   );

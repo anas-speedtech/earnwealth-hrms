@@ -459,11 +459,132 @@ class LeaveService {
           'totalDays'
         );
       }
+      await LeaveService.backfillLegacyLeaveDays(prismaClient);
     })().catch((err) => {
       LeaveService._leavesTypeReady = null;
       throw err;
     });
     return LeaveService._leavesTypeReady;
+  }
+
+  /**
+   * One-time idempotent backfill for historical `leaves` rows created before
+   * `isHalfDay` / `totalDays` existed (`totalDays IS NULL`). Derives half-day
+   * (0.5) automatically from existing DB records (same-day half-day WFH,
+   * same-day half-day Comp-Off, same-day >=3h attendance shift, or explicit
+   * half-day wording on the leave record) and refunds the over-deducted 0.5
+   * balance on already-approved rows. Runs once per NULL row.
+   */
+  static async backfillLegacyLeaveDays(prismaClient) {
+    let legacyRows = [];
+    try {
+      legacyRows = await prismaClient.$queryRawUnsafe(
+        `SELECT id, employeeId, type, status, startDate, endDate, isHalfDay, reason
+         FROM leaves
+         WHERE totalDays IS NULL`
+      );
+    } catch {
+      return;
+    }
+    if (!legacyRows || !legacyRows.length) return;
+
+    const holidaySet = await loadHolidaySet(prismaClient);
+    const halfDayReasonRe = /\b(half[\s-]?day|first[\s-]?half|second[\s-]?half|1st[\s-]?half|2nd[\s-]?half|0\.5\s*day)\b/i;
+
+    for (const row of legacyRows) {
+      const start = new Date(row.startDate);
+      const end = new Date(row.endDate);
+      const startKey = start.toISOString().slice(0, 10);
+      const endKey = end.toISOString().slice(0, 10);
+      let isHalf = Boolean(Number(row.isHalfDay));
+
+      if (!isHalf && startKey === endKey) {
+        // 1. Same-day half-day WFH request
+        if (!isHalf) {
+          const wfh = await prismaClient.$queryRawUnsafe(
+            `SELECT id FROM wfh_requests
+             WHERE employeeId = ? AND isHalfDay = 1 AND status IN ('APPROVED', 'PENDING')
+               AND DATE(DATE_ADD(requestDate, INTERVAL 330 MINUTE)) = ?
+             LIMIT 1`,
+            row.employeeId, startKey
+          ).catch(() => []);
+          if (wfh && wfh.length) isHalf = true;
+        }
+        // 2. Same-day half-day Comp-Off request
+        if (!isHalf) {
+          const co = await prismaClient.$queryRawUnsafe(
+            `SELECT id FROM comp_off_leave_requests
+             WHERE employeeId = ? AND isHalfDay = 1 AND status IN ('APPROVED', 'PENDING')
+               AND startDate <= ? AND endDate >= ?
+             LIMIT 1`,
+            row.employeeId, startKey, startKey
+          ).catch(() => []);
+          if (co && co.length) isHalf = true;
+        }
+        // 3. Worked a half-shift (>= 3 hours between IN and OUT) on the same date
+        if (!isHalf) {
+          const dayStart = new Date(`${startKey}T00:00:00Z`);
+          const dayEnd = new Date(`${startKey}T23:59:59.999Z`);
+          const punchSpan = await prismaClient.$queryRawUnsafe(
+            `SELECT TIMESTAMPDIFF(MINUTE, MIN(punchTime), MAX(punchTime)) AS mins
+             FROM attendance_logs
+             WHERE employeeId = ? AND punchTime >= ? AND punchTime <= ?`,
+            row.employeeId, dayStart, dayEnd
+          ).catch(() => []);
+          if (Number(punchSpan?.[0]?.mins || 0) >= 180) isHalf = true;
+        }
+        // 4. Explicit half-day text on the legacy leave record itself
+        if (!isHalf && halfDayReasonRe.test(String(row.reason || ''))) {
+          isHalf = true;
+        }
+      }
+
+      const working = countWorkingDays(start, end, holidaySet, isHalf);
+      const resolvedDays = working > 0
+        ? Math.round(working * 100) / 100
+        : isHalf
+          ? 0.5
+          : Math.max(1, Math.round((end.getTime() - start.getTime()) / 86400000) + 1);
+
+      const affected = await prismaClient.$executeRawUnsafe(
+        'UPDATE leaves SET isHalfDay = ?, totalDays = ? WHERE id = ? AND totalDays IS NULL',
+        isHalf ? 1 : 0,
+        resolvedDays,
+        row.id
+      );
+
+      // Reconcile balance once if an already-approved legacy half-day leave had
+      // previously been deducted as 1.0 day.
+      if (Number(affected) > 0 && isHalf && row.status === 'APPROVED') {
+        const typeRow = await prismaClient.$queryRawUnsafe(
+          'SELECT id FROM leave_types WHERE BINARY name = BINARY ? LIMIT 1',
+          row.type
+        ).catch(() => []);
+        if (typeRow && typeRow.length) {
+          const year = start.getUTCFullYear();
+          const balRows = await prismaClient.$queryRawUnsafe(
+            `SELECT id, openingBalance, accruedBalance, usedBalance, reservedBalance
+             FROM leave_balances
+             WHERE employeeId = ? AND leaveTypeId = ? AND year = ?
+             LIMIT 1`,
+            row.employeeId, typeRow[0].id, year
+          ).catch(() => []);
+          if (balRows && balRows.length) {
+            const bal = balRows[0];
+            const opening = Number(bal.openingBalance || 0);
+            const accrued = Number(bal.accruedBalance || 0);
+            const reserved = Number(bal.reservedBalance || 0);
+            const nextUsed = Math.max(0, Math.round((Number(bal.usedBalance || 0) - 0.5) * 100) / 100);
+            const nextAvail = Math.max(0, Math.round((opening + accrued - nextUsed - reserved) * 100) / 100);
+            await prismaClient.$executeRawUnsafe(
+              'UPDATE leave_balances SET usedBalance = ?, availableBalance = ?, updatedAt = NOW() WHERE id = ?',
+              nextUsed, nextAvail, bal.id
+            ).catch(() => {});
+          }
+        }
+      }
+    }
+    logger.info('Backfilled legacy leave totalDays/isHalfDay', { count: legacyRows.length });
   }
 
   static async applyLeave(reqUser, payload) {
@@ -742,74 +863,6 @@ class LeaveService {
       type: 'LEAVE',
       link: '/employee/leaves',
     });
-    return LeaveService.getRequestById(reqUser, id);
-  }
-
-  /**
-   * Allows HR Admin / Super Admin to correct the applied day count on a leave
-   * record (e.g. changing a legacy half-day leave from 1 Day -> 0.5 Days) and
-   * reconciles the employee's leave balance by the delta.
-   */
-  static async updateLeaveDays(reqUser, id, { totalDays }) {
-    if (!canAccessAll(reqUser)) {
-      throw new AppError(AppErrorCodes.FORBIDDEN, 'Only HR Admin or Super Admin can update leave days.', 403);
-    }
-    const newDays = Math.round(Number(totalDays) * 100) / 100;
-    if (!Number.isFinite(newDays) || newDays <= 0 || newDays > 365) {
-      throw new AppError(AppErrorCodes.VALIDATION_ERROR, 'Total days must be a positive number (e.g. 0.5, 1, 2.5).', 400);
-    }
-
-    const prismaClient = getPrisma();
-    await LeaveService.ensureLeavesTypeColumn(prismaClient);
-    const record = await LeaveService.getRequestById(reqUser, id);
-    const oldDays = Number(record.totalDays) || 1;
-    const delta = Math.round((newDays - oldDays) * 100) / 100;
-    const isHalfDay = newDays === 0.5 ? 1 : 0;
-
-    await prismaClient.$transaction(async (tx) => {
-      await tx.$executeRawUnsafe(
-        'UPDATE leaves SET totalDays = ?, isHalfDay = ?, updatedAt = NOW() WHERE id = ?',
-        newDays, isHalfDay, id
-      );
-
-      if (delta !== 0 && ['APPROVED', 'PENDING'].includes(record.status)) {
-        const typeRow = await tx.$queryRawUnsafe(
-          'SELECT id FROM leave_types WHERE BINARY name = BINARY ? LIMIT 1',
-          record.type
-        );
-        if (typeRow.length) {
-          const year = new Date(record.startDate).getFullYear();
-          const balRows = await tx.$queryRawUnsafe(
-            `SELECT id, openingBalance, accruedBalance, usedBalance, reservedBalance
-             FROM leave_balances
-             WHERE employeeId = ? AND leaveTypeId = ? AND year = ?
-             LIMIT 1`,
-            record.employeeId, typeRow[0].id, year
-          );
-          if (balRows.length) {
-            const bal = balRows[0];
-            const opening = Number(bal.openingBalance || 0);
-            const accrued = Number(bal.accruedBalance || 0);
-            let used = Number(bal.usedBalance || 0);
-            let reserved = Number(bal.reservedBalance || 0);
-            if (record.status === 'APPROVED') {
-              used = Math.max(0, Math.round((used + delta) * 100) / 100);
-            } else if (record.status === 'PENDING') {
-              reserved = Math.max(0, Math.round((reserved + delta) * 100) / 100);
-            }
-            const available = Math.max(0, Math.round((opening + accrued - used - reserved) * 100) / 100);
-            await tx.$executeRawUnsafe(
-              `UPDATE leave_balances
-               SET usedBalance = ?, reservedBalance = ?, availableBalance = ?, updatedAt = NOW()
-               WHERE id = ?`,
-              used, reserved, available, bal.id
-            );
-          }
-        }
-      }
-    });
-
-    logger.info('Leave days updated by HR', { leaveId: id, oldDays, newDays, delta, by: reqUser.id });
     return LeaveService.getRequestById(reqUser, id);
   }
 
