@@ -68,10 +68,14 @@ import Unauthorized from './pages/shared/Unauthorized';
 import AppVersionWatcher from './components/shared/AppVersionWatcher';
 
 function HomeRedirect() {
-  const { isAuthenticated, user } = useAuth();
+  const { isAuthenticated, user, isPersonalView } = useAuth();
 
   if (!isAuthenticated || !user) {
     return <Navigate to="/login" replace />;
+  }
+
+  if (isPersonalView) {
+    return <Navigate to="/employee/dashboard" replace />;
   }
 
   const rolePaths: Record<string, string> = {
@@ -443,11 +447,11 @@ function App() {
               }
             />
 
-            {/* Employee routes */}
+            {/* Employee routes (also accessible to HR Admin in Personal mode) */}
             <Route
               path="/employee/dashboard"
               element={
-                <RoleRoute allowedRoles={['EMPLOYEE']}>
+                <RoleRoute allowedRoles={['EMPLOYEE', 'HR_ADMIN']}>
                   <ProtectedRoute>
                     <EmployeeDashboard />
                   </ProtectedRoute>
@@ -467,7 +471,7 @@ function App() {
             <Route
               path="/employee/attendance"
               element={
-                <RoleRoute allowedRoles={['EMPLOYEE']}>
+                <RoleRoute allowedRoles={['EMPLOYEE', 'HR_ADMIN']}>
                   <ProtectedRoute>
                     <EmployeeAttendance />
                   </ProtectedRoute>
@@ -477,7 +481,7 @@ function App() {
             <Route
               path="/employee/wfh"
               element={
-                <RoleRoute allowedRoles={['EMPLOYEE']}>
+                <RoleRoute allowedRoles={['EMPLOYEE', 'HR_ADMIN']}>
                   <ProtectedRoute>
                     <EmployeeWFH />
                   </ProtectedRoute>
@@ -488,7 +492,7 @@ function App() {
             <Route
               path="/employee/leaves"
               element={
-                <RoleRoute allowedRoles={['EMPLOYEE']}>
+                <RoleRoute allowedRoles={['EMPLOYEE', 'HR_ADMIN']}>
                   <ProtectedRoute>
                     <EmployeeLeaves />
                   </ProtectedRoute>
@@ -498,7 +502,7 @@ function App() {
             <Route
               path="/employee/leaves/balances"
               element={
-                <RoleRoute allowedRoles={['EMPLOYEE']}>
+                <RoleRoute allowedRoles={['EMPLOYEE', 'HR_ADMIN']}>
                   <ProtectedRoute>
                     <EmployeeLeaveBalances />
                   </ProtectedRoute>
@@ -508,7 +512,7 @@ function App() {
             <Route
               path="/employee/leaves/apply"
               element={
-                <RoleRoute allowedRoles={['EMPLOYEE']}>
+                <RoleRoute allowedRoles={['EMPLOYEE', 'HR_ADMIN']}>
                   <ProtectedRoute>
                     <EmployeeApplyLeave />
                   </ProtectedRoute>
@@ -518,7 +522,7 @@ function App() {
             <Route
               path="/employee/comp-offs"
               element={
-                <RoleRoute allowedRoles={['EMPLOYEE']}>
+                <RoleRoute allowedRoles={['EMPLOYEE', 'HR_ADMIN']}>
                   <ProtectedRoute>
                     <EmployeeCompOffs />
                   </ProtectedRoute>
@@ -528,7 +532,7 @@ function App() {
             <Route
               path="/employee/payslips"
               element={
-                <RoleRoute allowedRoles={['EMPLOYEE']}>
+                <RoleRoute allowedRoles={['EMPLOYEE', 'HR_ADMIN']}>
                   <ProtectedRoute>
                     <EmployeePayslipsPage />
                   </ProtectedRoute>
@@ -538,7 +542,7 @@ function App() {
             <Route
               path="/employee/notifications"
               element={
-                <RoleRoute allowedRoles={['EMPLOYEE']}>
+                <RoleRoute allowedRoles={['EMPLOYEE', 'HR_ADMIN']}>
                   <ProtectedRoute>
                     <EmployeeNotifications />
                   </ProtectedRoute>

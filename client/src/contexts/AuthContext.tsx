@@ -10,6 +10,17 @@ export interface User {
 }
 
 const SESSION_KEY = 'ews_session';
+const HR_VIEW_MODE_KEY = 'ews_hr_view_mode';
+
+export type HrViewMode = 'HR_ADMIN' | 'PERSONAL';
+
+function getStoredHrViewMode(): HrViewMode {
+  try {
+    return sessionStorage.getItem(HR_VIEW_MODE_KEY) === 'PERSONAL' ? 'PERSONAL' : 'HR_ADMIN';
+  } catch {
+    return 'HR_ADMIN';
+  }
+}
 
 // Marks this browser as holding an active session. localStorage is shared across
 // tabs, so a second tab cannot silently create a second session for the same user.
@@ -60,6 +71,10 @@ export interface AuthContextValue {
   avatarLoading: boolean;
   setAvatar: (file: File) => Promise<void>;
   removeAvatar: () => Promise<void>;
+  // HR Admin view mode: switch between HR Admin console and Personal (Employee) view.
+  hrViewMode: HrViewMode;
+  setHrViewMode: (mode: HrViewMode) => void;
+  isPersonalView: boolean;
 }
 
 export function AuthProvider({ children }: { children: ReactNode }) {
@@ -68,8 +83,19 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [isLoading, setIsLoading] = useState(false);
   const [avatar, setAvatar] = useState<AvatarRecord | null>(null);
   const [avatarLoading, setAvatarLoading] = useState(false);
+  const [hrViewMode, setHrViewModeState] = useState<HrViewMode>(() => getStoredHrViewMode());
 
   const isAuthenticated = !!user && !!token;
+  const isPersonalView = user?.role === 'HR_ADMIN' && hrViewMode === 'PERSONAL';
+
+  const setHrViewMode = useCallback((mode: HrViewMode) => {
+    setHrViewModeState(mode);
+    try {
+      sessionStorage.setItem(HR_VIEW_MODE_KEY, mode);
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
 
   // Load the profile photo once the session is known. Failure (no avatar
   // yet, transient network) just leaves the initials fallback in place.
@@ -122,6 +148,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       refreshTokenId,
     };
     setSession(session);
+    // Reset to default HR Admin console on fresh sign-in
+    setHrViewModeState('HR_ADMIN');
+    try { sessionStorage.removeItem(HR_VIEW_MODE_KEY); } catch { /* ignore */ }
     // Claim the device lock for this user.
     localStorage.setItem(LOCK_KEY, user.email);
     setToken(accessToken);
@@ -174,7 +203,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       // Best-effort
     } finally {
       clearSession();
+      try { sessionStorage.removeItem(HR_VIEW_MODE_KEY); } catch { /* ignore */ }
       localStorage.removeItem(LOCK_KEY);
+      setHrViewModeState('HR_ADMIN');
       setUser(null);
       setToken(null);
     }
@@ -230,6 +261,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     avatarLoading,
     setAvatar: setAvatarFromFile,
     removeAvatar: removeAvatarAction,
+    hrViewMode,
+    setHrViewMode,
+    isPersonalView,
   };
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

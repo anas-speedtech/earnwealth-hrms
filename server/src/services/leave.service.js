@@ -203,10 +203,10 @@ class LeaveService {
    * Leave applications. Employees see their own; HR and above see everyone
    * within their scope, with optional status filtering and pagination.
    */
-  static async getRequests(prismaClient, reqUser, { page = 1, status, employeeId } = {}) {
+  static async getRequests(prismaClient, reqUser, { page = 1, status, employeeId, selfOnly = false } = {}) {
     await LeaveService.ensureLeavesTypeColumn(prismaClient);
     const offset = (page - 1) * PAGE_SIZE;
-    const scopeAll = canAccessAll(reqUser);
+    const scopeAll = !selfOnly && canAccessAll(reqUser);
 
     const conditions = [];
     const params = [];
@@ -269,7 +269,7 @@ class LeaveService {
 
   static async getMyRequests(reqUser, options) {
     const prismaClient = getPrisma();
-    return LeaveService.getRequests(prismaClient, reqUser, options);
+    return LeaveService.getRequests(prismaClient, reqUser, { ...options, selfOnly: true });
   }
 
   static async getAllRequests(reqUser, options) {

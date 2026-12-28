@@ -999,7 +999,7 @@ router.get(
 router.get(
   '/payroll/my-payslip',
   authenticate,
-  authorize(Role.EMPLOYEE),
+  authorize(Role.EMPLOYEE, Role.HR_ADMIN, Role.SUPER_ADMIN),
   async (req, res, next) => {
     try {
       const { month, year } = req.query;
@@ -1020,7 +1020,7 @@ router.get(
 router.get(
   '/payroll/my-payslips',
   authenticate,
-  authorize(Role.EMPLOYEE),
+  authorize(Role.EMPLOYEE, Role.HR_ADMIN, Role.SUPER_ADMIN),
   async (req, res, next) => {
     try {
       const result = await PayrollService.listMyPayslips(req.user);
@@ -1055,7 +1055,7 @@ router.get('/payroll/statutory-report', authenticate, authorize(Role.SUPER_ADMIN
   }
 });
 
-router.get('/payroll/my-summary', authenticate, authorize(Role.EMPLOYEE), async (req, res, next) => {
+router.get('/payroll/my-summary', authenticate, authorize(Role.EMPLOYEE, Role.HR_ADMIN, Role.SUPER_ADMIN), async (req, res, next) => {
   try {
     const result = await PayrollService.getMyPayrollSummary(req.user);
     res.json({ data: result });

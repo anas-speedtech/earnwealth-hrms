@@ -1,6 +1,6 @@
 import { ReactNode, useState, useRef, useEffect } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { ArrowLeft, Bell, CheckCheck, ChevronDown, LogOut, Menu, Settings, UserRound } from 'lucide-react';
+import { ArrowLeft, Bell, Briefcase, CheckCheck, ChevronDown, LogOut, Menu, Settings, User, UserRound } from 'lucide-react';
 import { useAuth } from '../../contexts/AuthContext';
 import { useMobileNav } from './MobileNavContext';
 import { notificationService, AppNotification } from '../../services/notification.service';
@@ -21,7 +21,7 @@ interface HeaderProps {
  */
 export default function Header({ title, subtitle, actions, backTo }: HeaderProps) {
   const { toggle: toggleMobileNav } = useMobileNav();
-  const { user, logout, avatarUrl } = useAuth();
+  const { user, logout, avatarUrl, hrViewMode, setHrViewMode, isPersonalView } = useAuth();
   const navigate = useNavigate();
   const [menuOpen, setMenuOpen] = useState(false);
   const [notifOpen, setNotifOpen] = useState(false);
@@ -84,6 +84,12 @@ export default function Header({ title, subtitle, actions, backTo }: HeaderProps
     setUnreadCount(0);
   };
 
+  const handleSwitchMode = (mode: 'HR_ADMIN' | 'PERSONAL') => {
+    if (mode === hrViewMode) return;
+    setHrViewMode(mode);
+    navigate(mode === 'PERSONAL' ? '/employee/dashboard' : '/hr/dashboard');
+  };
+
   return (
     <header className="sticky top-0 z-20 flex h-14 shrink-0 items-center border-b border-slate-200/80 bg-white/95 px-5 backdrop-blur-md sm:px-6">
       <div className="flex min-w-0 flex-1 items-center gap-2.5">
@@ -110,6 +116,39 @@ export default function Header({ title, subtitle, actions, backTo }: HeaderProps
       </div>
 
       <div className="flex shrink-0 items-center gap-2">
+        {user?.role === 'HR_ADMIN' && (
+          <div
+            role="group"
+            aria-label="Switch workspace mode"
+            className="inline-flex items-center rounded-full border border-slate-200 bg-slate-100/90 p-0.5 shadow-sm"
+          >
+            <button
+              type="button"
+              onClick={() => handleSwitchMode('HR_ADMIN')}
+              className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-semibold transition ${
+                hrViewMode === 'HR_ADMIN'
+                  ? 'bg-white text-cyan-700 shadow-sm ring-1 ring-slate-200/80'
+                  : 'text-slate-500 hover:text-slate-800'
+              }`}
+            >
+              <Briefcase size={12} />
+              <span>HR Admin</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => handleSwitchMode('PERSONAL')}
+              className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-semibold transition ${
+                hrViewMode === 'PERSONAL'
+                  ? 'bg-white text-cyan-700 shadow-sm ring-1 ring-slate-200/80'
+                  : 'text-slate-500 hover:text-slate-800'
+              }`}
+            >
+              <User size={12} />
+              <span>Personal</span>
+            </button>
+          </div>
+        )}
+
         <div ref={notifRef} className="relative">
           <button
             aria-label="Notifications"
@@ -197,13 +236,15 @@ export default function Header({ title, subtitle, actions, backTo }: HeaderProps
                 >
                   <UserRound size={15} className="text-slate-400" /> Profile
                 </Link>
-                <Link
-                  to="/super-admin/settings"
-                  onClick={() => setMenuOpen(false)}
-                  className="flex w-full items-center gap-2.5 px-3.5 py-2 text-[13px] text-slate-600 transition hover:bg-slate-50"
-                >
-                  <Settings size={15} className="text-slate-400" /> Settings
-                </Link>
+                {!isPersonalView && (
+                  <Link
+                    to="/super-admin/settings"
+                    onClick={() => setMenuOpen(false)}
+                    className="flex w-full items-center gap-2.5 px-3.5 py-2 text-[13px] text-slate-600 transition hover:bg-slate-50"
+                  >
+                    <Settings size={15} className="text-slate-400" /> Settings
+                  </Link>
+                )}
               </div>
               <div className="border-t border-slate-100 py-1">
                 <button

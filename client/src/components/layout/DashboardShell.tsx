@@ -14,8 +14,8 @@ interface DashboardShellProps {
 }
 
 export default function DashboardShell({ role, userName, userEmail, children }: DashboardShellProps) {
-  const { user } = useAuth();
-  const effectiveRole = user?.role || role || 'EMPLOYEE';
+  const { user, isPersonalView } = useAuth();
+  const effectiveRole = isPersonalView ? 'EMPLOYEE' : (user?.role || role || 'EMPLOYEE');
   // Mobile (<lg): the sidebar becomes an off-canvas drawer, toggled by the
   // hamburger on each page's Header (the page components render their own
   // Header, so the drawer state is bridged through MobileNavContext).

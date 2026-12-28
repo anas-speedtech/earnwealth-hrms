@@ -14,7 +14,7 @@ const CARD =
   'rounded-2xl border border-slate-200/80 bg-white shadow-[0_1px_2px_rgba(15,23,42,0.04),0_8px_24px_-16px_rgba(15,23,42,0.12)]';
 
 export default function SuperAdminHolidaysPage() {
-  const { user, logout } = useAuth();
+  const { user, logout, isPersonalView } = useAuth();
   const [holidays, setHolidays] = useState<Holiday[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -26,7 +26,7 @@ export default function SuperAdminHolidaysPage() {
   const [formRecurring, setFormRecurring] = useState(false);
   const [fieldError, setFieldError] = useState<string | null>(null);
 
-  const canManage = user?.role === 'SUPER_ADMIN' || user?.role === 'HR_ADMIN';
+  const canManage = (user?.role === 'SUPER_ADMIN' || user?.role === 'HR_ADMIN') && !isPersonalView;
 
   const load = async () => {
     setIsLoading(true);

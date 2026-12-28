@@ -7,7 +7,7 @@ interface RoleRouteProps {
 }
 
 export default function RoleRoute({ children, allowedRoles }: RoleRouteProps) {
-  const { user, isAuthenticated, isLoading } = useAuth();
+  const { user, isAuthenticated, isLoading, isPersonalView } = useAuth();
 
   if (isLoading) {
     return (
@@ -24,9 +24,13 @@ export default function RoleRoute({ children, allowedRoles }: RoleRouteProps) {
     return <Navigate to="/login" replace />;
   }
 
-  // The stored role may be the legacy HR_MANAGER value; it authorises as HR.
-  const effectiveRole =
-    (user.role as string) === 'HR_MANAGER' ? 'HR_ADMIN' : user.role;
+  // In Personal mode, HR Admin operates strictly with EMPLOYEE navigation & route access.
+  // The stored role may also be the legacy HR_MANAGER value; it authorises as HR.
+  const effectiveRole = isPersonalView
+    ? 'EMPLOYEE'
+    : (user.role as string) === 'HR_MANAGER'
+      ? 'HR_ADMIN'
+      : user.role;
 
   if (!allowedRoles.includes(effectiveRole)) {
     const fallback: Record<string, string> = {
