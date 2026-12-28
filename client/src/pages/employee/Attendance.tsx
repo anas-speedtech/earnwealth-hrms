@@ -3,7 +3,13 @@ import { CalendarX2, Lock, Pencil } from 'lucide-react';
 import DashboardShell from '../../components/layout/DashboardShell';
 import Header from '../../components/layout/Header';
 import { useAuth } from '../../contexts/AuthContext';
-import { attendanceService, MyMatrix, MyMatrixDay, ApplyPunchResult } from '../../services/attendance.service';
+import {
+  attendanceService,
+  MyMatrix,
+  MyMatrixDay,
+  ApplyPunchResult,
+  MANUAL_PUNCH_REASON_OPTIONS,
+} from '../../services/attendance.service';
 import EmptyState from '../../components/ui/EmptyState';
 import Spinner from '../../components/ui/Spinner';
 import Modal from '../../components/ui/Modal';
@@ -32,6 +38,8 @@ export default function EmployeeAttendancePage() {
   const [selectedDay, setSelectedDay] = useState<MyMatrixDay | null>(null);
   const [punchIn, setPunchIn] = useState('');
   const [punchOut, setPunchOut] = useState('');
+  const [punchReason, setPunchReason] = useState('');
+  const [punchNote, setPunchNote] = useState('');
   const [applying, setApplying] = useState(false);
   const [quickPunching, setQuickPunching] = useState<'IN' | 'OUT' | null>(null);
 
@@ -61,11 +69,21 @@ export default function EmployeeAttendancePage() {
     setSelectedDay(day);
     setPunchIn(day.in || '');
     setPunchOut(day.out || '');
+    setPunchReason(day.manualReason || (day.hrUnlocked ? 'WFH_APPLIED_LATER' : ''));
+    setPunchNote(day.manualNote || '');
   };
 
   const handleApply = async () => {
     if (!selectedDay || !punchIn) {
       toast.error('Punch-in time is required.');
+      return;
+    }
+    if (selectedDay.hrUnlocked && !punchReason) {
+      toast.error('Please select a reason for this attendance entry.');
+      return;
+    }
+    if (punchReason === 'OTHER' && !punchNote.trim()) {
+      toast.error('Please enter a brief remark when selecting Other.');
       return;
     }
     setApplying(true);
@@ -75,6 +93,8 @@ export default function EmployeeAttendancePage() {
         date: dateKey,
         punchIn,
         punchOut: punchOut || undefined,
+        reason: punchReason || undefined,
+        note: punchNote.trim() || undefined,
       });
       toast.success(`Punch applied for ${dateKey} (${result.punchIn} – ${result.punchOut || '—'}).`);
       setSelectedDay(null);
@@ -339,7 +359,12 @@ export default function EmployeeAttendancePage() {
         >
           {selectedDay && (
             <div className="space-y-4">
-              {selectedDay.wfhAllocated && selectedDay.canSelfPunch && (
+              {selectedDay.hrUnlocked && selectedDay.canSelfPunch && (
+                <p className="rounded-lg bg-amber-50 px-3 py-2 text-[12px] text-amber-800 ring-1 ring-inset ring-amber-200">
+                  HR enabled this day for you to enter attendance. Please select the reason below (e.g. Work From Home applied later) along with your punch times.
+                </p>
+              )}
+              {selectedDay.wfhAllocated && selectedDay.canSelfPunch && !selectedDay.hrUnlocked && (
                 <p className="rounded-lg bg-cyan-50 px-3 py-2 text-[12px] text-cyan-800 ring-1 ring-inset ring-cyan-100">
                   You are WFH-allocated — exempt from device attendance. Enter today's punch-in / punch-out
                   below. Punch-in cannot be back-dated and punch-out cannot be pre-dated.
@@ -383,6 +408,42 @@ export default function EmployeeAttendancePage() {
                   />
                 </div>
               </div>
+
+              {(selectedDay.canSelfPunch || selectedDay.manualReasonLabel || selectedDay.appliedLater) && (
+                <div className="space-y-2.5">
+                  <div>
+                    <label className="mb-1 block text-[12px] font-medium text-slate-600">
+                      Reason {selectedDay.hrUnlocked && selectedDay.canSelfPunch ? <span className="text-red-500">*</span> : <span className="font-normal text-slate-400">(optional)</span>}
+                    </label>
+                    <select
+                      value={punchReason}
+                      onChange={(e) => setPunchReason(e.target.value)}
+                      disabled={!selectedDay.canSelfPunch}
+                      className={`${SELECT} disabled:bg-slate-50 disabled:text-slate-500`}
+                    >
+                      <option value="">Select reason…</option>
+                      {MANUAL_PUNCH_REASON_OPTIONS.map((opt) => (
+                        <option key={opt.value} value={opt.value}>{opt.label}</option>
+                      ))}
+                    </select>
+                  </div>
+                  {(selectedDay.canSelfPunch || punchNote) && (
+                    <div>
+                      <label className="mb-1 block text-[12px] font-medium text-slate-600">
+                        Remarks {punchReason === 'OTHER' && selectedDay.canSelfPunch ? <span className="text-red-500">*</span> : <span className="font-normal text-slate-400">(optional)</span>}
+                      </label>
+                      <Input
+                        type="text"
+                        value={punchNote}
+                        onChange={(e) => setPunchNote(e.target.value)}
+                        disabled={!selectedDay.canSelfPunch}
+                        maxLength={255}
+                        placeholder="Brief note for HR (optional)"
+                      />
+                    </div>
+                  )}
+                </div>
+              )}
 
               {!selectedDay.canSelfPunch && (
                 <p className="text-[12px] leading-relaxed text-slate-500">

@@ -12,7 +12,49 @@ const PAGE_SIZE = 20;
 const STANDARD_IN = '09:30';
 const STANDARD_OUT = '18:30';
 
+const MANUAL_PUNCH_REASONS = {
+  WFH_APPLIED_LATER: 'Work From Home (Applied Later)',
+  BIOMETRIC_MISSED: 'Forgot to Punch / Biometric Issue',
+  CLIENT_VISIT: 'Client / On-Site Visit',
+  OFFICIAL_TRAVEL: 'Official Travel / Outdoor Duty',
+  OTHER: 'Other',
+};
+
 class AttendanceService {
+  static async ensureManualPunchColumns(prisma) {
+    if (this._manualColsReady) return this._manualColsReady;
+    this._manualColsReady = (async () => {
+      if (typeof prisma.$queryRawUnsafe !== 'function' || typeof prisma.$executeRawUnsafe !== 'function') return;
+      const cols = await prisma.$queryRawUnsafe(
+        `SELECT COLUMN_NAME FROM information_schema.COLUMNS
+         WHERE TABLE_SCHEMA = DATABASE() AND LOWER(TABLE_NAME) = 'attendance_logs'`
+      );
+      const existing = new Set(
+        (cols || []).map((c) => String(c.COLUMN_NAME ?? c.column_name ?? '').toLowerCase())
+      );
+      const addSafe = async (sql, label) => {
+        try {
+          await prisma.$executeRawUnsafe(sql);
+          logger.warn(`Added missing attendance_logs.${label} column`);
+        } catch (err) {
+          if (!/Duplicate column/i.test(String(err?.message || ''))) throw err;
+        }
+      };
+      if (!existing.has('manualreason')) {
+        await addSafe('ALTER TABLE attendance_logs ADD COLUMN `manualReason` VARCHAR(100) NULL DEFAULT NULL', 'manualReason');
+      }
+      if (!existing.has('manualnote')) {
+        await addSafe('ALTER TABLE attendance_logs ADD COLUMN `manualNote` VARCHAR(255) NULL DEFAULT NULL', 'manualNote');
+      }
+      if (!existing.has('appliedlater')) {
+        await addSafe('ALTER TABLE attendance_logs ADD COLUMN `appliedLater` TINYINT(1) NOT NULL DEFAULT 0', 'appliedLater');
+      }
+    })().catch((err) => {
+      this._manualColsReady = null;
+      throw err;
+    });
+    return this._manualColsReady;
+  }
   static canAccessAll(reqUser) {
     return [Role.SUPER_ADMIN, Role.HR_ADMIN].includes(reqUser.role);
   }
@@ -93,20 +135,26 @@ class AttendanceService {
       ...(employeeId != null ? [employeeId] : [])
     );
 
+    await this.ensureManualPunchColumns(prisma);
+
     // All punch events in the month (scoped to one employee in the self view).
     const logs = await prisma.$queryRawUnsafe(
-      `SELECT employeeId, punchTime, status, source FROM attendance_logs
+      `SELECT employeeId, punchTime, status, source, manualReason, manualNote, appliedLater, createdAt
+       FROM attendance_logs
        WHERE punchTime >= ? AND punchTime <= ? AND status IN ('IN','OUT')${logFilter}
        ORDER BY punchTime ASC`,
       ...(employeeId != null ? [monthStart, monthEnd, employeeId] : [monthStart, monthEnd])
     );
     const hrDayLocks = await prisma.attendanceDayLock.findMany({
-      where: { isLocked: true, date: { gte: monthStart, lt: new Date(Date.UTC(yearNum, monthNum, 1)) } },
-      select: { employeeId: true, date: true, lockedBy: true, reason: true },
+      where: { date: { gte: monthStart, lt: new Date(Date.UTC(yearNum, monthNum, 1)) } },
+      select: { employeeId: true, date: true, isLocked: true, lockedBy: true, reason: true },
     });
     const lockedDays = new Map();
+    const unlockedDays = new Map();
     for (const lock of hrDayLocks) {
-      lockedDays.set(`${lock.employeeId}:${new Date(lock.date).getUTCDate()}`, lock);
+      const key = `${lock.employeeId}:${new Date(lock.date).getUTCDate()}`;
+      if (lock.isLocked) lockedDays.set(key, lock);
+      else unlockedDays.set(key, lock);
     }
 
     // Approved leaves overlapping the month — a leave day overrides punch
@@ -231,7 +279,15 @@ class AttendanceService {
       let cell = dayMap.get(dayNum);
       const isManual = String(log.source || '').toUpperCase() === 'MANUAL';
       if (!cell) {
-        cell = { firstIn: null, lastOut: null, hasManual: false };
+        cell = {
+          firstIn: null,
+          lastOut: null,
+          hasManual: false,
+          manualReason: null,
+          manualNote: null,
+          appliedLater: false,
+          manualAppliedAt: null,
+        };
         dayMap.set(dayNum, cell);
       }
       if (isManual && !cell.hasManual) {
@@ -240,6 +296,14 @@ class AttendanceService {
         cell.hasManual = true;
       } else if (!isManual && cell.hasManual) {
         continue;
+      }
+      if (isManual) {
+        if (log.manualReason) cell.manualReason = String(log.manualReason);
+        if (log.manualNote) cell.manualNote = String(log.manualNote);
+        if (Number(log.appliedLater)) cell.appliedLater = true;
+        if (log.createdAt && (!cell.manualAppliedAt || new Date(log.createdAt) > new Date(cell.manualAppliedAt))) {
+          cell.manualAppliedAt = log.createdAt;
+        }
       }
       const hh = String(istDate.getUTCHours()).padStart(2, '0');
       const mm = String(istDate.getUTCMinutes()).padStart(2, '0');
@@ -302,6 +366,7 @@ class AttendanceService {
         const onCompOff = Boolean(compOffInfo);
         const isOffDay = offDaysFor(emp).has(d);
         const hrLock = lockedDays.get(`${emp.id}:${d}`);
+        const hrUnlock = unlockedDays.get(`${emp.id}:${d}`);
 
         // Classification follows the standard 09:30–18:30 window:
         //  - a first punch-in after 09:30 -> FHDL (First Half Day Leave)
@@ -341,6 +406,13 @@ class AttendanceService {
         // validity matches comp_off_policy.expiryMonths).
         const compOffEligible = isOffDay && hasIn && !onLeave;
 
+        const isManual = Boolean(cell?.hasManual);
+        const manualReason = cell?.manualReason || null;
+        const manualReasonLabel = manualReason ? (MANUAL_PUNCH_REASONS[manualReason] || manualReason) : null;
+        const manualNote = cell?.manualNote || null;
+        const appliedLater = Boolean(cell?.appliedLater || (isManual && hrUnlock));
+        const manualAppliedAt = cell?.manualAppliedAt ? new Date(cell.manualAppliedAt).toISOString() : null;
+
         days.push({
           day: d,
           in: firstIn,
@@ -354,7 +426,14 @@ class AttendanceService {
           onCompOff,
           compOffHalfDay: Boolean(compOffInfo?.isHalfDay),
           hrLocked: Boolean(hrLock),
-          lockReason: hrLock?.reason || null,
+          hrUnlocked: Boolean(hrUnlock),
+          lockReason: hrLock?.reason || hrUnlock?.reason || null,
+          isManual,
+          manualReason,
+          manualReasonLabel,
+          manualNote,
+          appliedLater,
+          manualAppliedAt,
           halfDay,
           halfDayTags: tags,
           isOffDay,
@@ -462,8 +541,9 @@ class AttendanceService {
    * overwrites that day's manual events), and manual events are clearly
    * marked so HR can see and correct them.
    */
-  static async applyPunch(reqUser, { date, punchIn, punchOut }) {
+  static async applyPunch(reqUser, { date, punchIn, punchOut, reason, note }) {
     const prisma = this.getPrisma();
+    await this.ensureManualPunchColumns(prisma);
     const { WFHAllocationService } = require('./wfh-allocation.service');
     const profileId = await this.resolveTargetEmployee(reqUser, reqUser.id);
 
@@ -603,6 +683,10 @@ class AttendanceService {
     }
 
     // ---- write the manual events (idempotent per day) --------------------
+    const manualReason = reason ? String(reason).trim().slice(0, 100) : null;
+    const manualNote = note ? String(note).trim().slice(0, 255) : null;
+    const appliedLater = (hrUnlocked || date < todayKey) ? 1 : 0;
+
     const stamp = (hhmm) => `${date} ${hhmm}:00`;
     await prisma.$executeRawUnsafe(
       "DELETE FROM attendance_logs WHERE employeeId = ? AND source = ? AND punchTime >= ? AND punchTime <= ?",
@@ -612,22 +696,42 @@ class AttendanceService {
       dayEnd
     );
     await prisma.$executeRawUnsafe(
-      `INSERT INTO attendance_logs (employeeId, punchTime, status, source, importBatchId, createdAt)
-       VALUES (?, ?, 'IN', 'MANUAL', NULL, NOW(3))`,
+      `INSERT INTO attendance_logs (employeeId, punchTime, status, source, importBatchId, manualReason, manualNote, appliedLater, createdAt)
+       VALUES (?, ?, 'IN', 'MANUAL', NULL, ?, ?, ?, NOW(3))`,
       profileId,
-      stamp(punchIn)
+      stamp(punchIn),
+      manualReason,
+      manualNote,
+      appliedLater
     );
     if (punchOut) {
       await prisma.$executeRawUnsafe(
-        `INSERT INTO attendance_logs (employeeId, punchTime, status, source, importBatchId, createdAt)
-         VALUES (?, ?, 'OUT', 'MANUAL', NULL, NOW(3))`,
+        `INSERT INTO attendance_logs (employeeId, punchTime, status, source, importBatchId, manualReason, manualNote, appliedLater, createdAt)
+         VALUES (?, ?, 'OUT', 'MANUAL', NULL, ?, ?, ?, NOW(3))`,
         profileId,
-        stamp(punchOut)
+        stamp(punchOut),
+        manualReason,
+        manualNote,
+        appliedLater
       );
     }
 
-    logger.info('Employee applied manual punch', { employeeId: profileId, date, punchIn, punchOut });
-    return { date, punchIn, punchOut: punchOut || null };
+    logger.info('Employee applied manual punch', {
+      employeeId: profileId,
+      date,
+      punchIn,
+      punchOut,
+      manualReason,
+      appliedLater: Boolean(appliedLater),
+    });
+    return {
+      date,
+      punchIn,
+      punchOut: punchOut || null,
+      reason: manualReason,
+      note: manualNote,
+      appliedLater: Boolean(appliedLater),
+    };
   }
 
   /**
@@ -789,6 +893,7 @@ class AttendanceService {
           isWeeklyOff,
           holidayName,
           locked: hrLocked ? true : hrUnlocked ? false : d !== todayDay,
+          hrUnlocked,
           wfh: true,
           wfhAllocated: true,
           canSelfPunch: hrLocked ? false : hrUnlocked ? true : d === todayDay,
@@ -799,6 +904,7 @@ class AttendanceService {
           isWeeklyOff,
           holidayName,
           locked: hrLocked ? true : hrUnlocked ? false : hasDevice,
+          hrUnlocked,
           wfh,
           wfhAllocated: false,
           canSelfPunch: hrLocked ? false : hrUnlocked ? true : (wfh && !hasDevice),

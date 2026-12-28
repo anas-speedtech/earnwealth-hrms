@@ -76,6 +76,14 @@ export interface AttendanceImport {
   importedAt: string;
 }
 
+export const MANUAL_PUNCH_REASON_OPTIONS = [
+  { value: 'WFH_APPLIED_LATER', label: 'Work From Home (Applied Later)' },
+  { value: 'BIOMETRIC_MISSED', label: 'Forgot to Punch / Biometric Issue' },
+  { value: 'CLIENT_VISIT', label: 'Client / On-Site Visit' },
+  { value: 'OFFICIAL_TRAVEL', label: 'Official Travel / Outdoor Duty' },
+  { value: 'OTHER', label: 'Other' },
+] as const;
+
 export interface MatrixDay {
   day: number;
   in: string | null;
@@ -87,7 +95,14 @@ export interface MatrixDay {
   onWfh: boolean;
   onCompOff: boolean;
   hrLocked?: boolean;
+  hrUnlocked?: boolean;
   lockReason?: string | null;
+  isManual?: boolean;
+  manualReason?: string | null;
+  manualReasonLabel?: string | null;
+  manualNote?: string | null;
+  appliedLater?: boolean;
+  manualAppliedAt?: string | null;
   halfDay: boolean;
   // Half-day markers shown in the cell: 'FHDL' = first punch-in after 09:30
   // (first half missed), 'SHDL' = last punch-out before 18:30 (second half
@@ -146,6 +161,9 @@ export interface ApplyPunchResult {
   date: string;
   punchIn: string;
   punchOut: string | null;
+  reason?: string | null;
+  note?: string | null;
+  appliedLater?: boolean;
 }
 
 export const attendanceService = {
@@ -241,7 +259,13 @@ export const attendanceService = {
    * Employee applies a manual punch pair for a specific calendar day (the
    * day-click flow). Only valid on approved-WFH days without device data.
    */
-  async applyPunch(payload: { date: string; punchIn: string; punchOut?: string }): Promise<ApplyPunchResult> {
+  async applyPunch(payload: {
+    date: string;
+    punchIn: string;
+    punchOut?: string;
+    reason?: string;
+    note?: string;
+  }): Promise<ApplyPunchResult> {
     const { data } = await api.post('/attendance/apply-punch', payload);
     return data;
   },

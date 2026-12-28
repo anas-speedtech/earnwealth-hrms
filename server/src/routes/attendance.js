@@ -122,8 +122,8 @@ router.get('/attendance/my-matrix', authenticate, validateQuery(matrixQuerySchem
 // device-import days are locked. Idempotent per day.
 router.post('/attendance/apply-punch', authenticate, async (req, res, next) => {
   try {
-    const { date, punchIn, punchOut } = req.body;
-    const result = await AttendanceService.applyPunch(req.user, { date, punchIn, punchOut });
+    const { date, punchIn, punchOut, reason, note } = req.body;
+    const result = await AttendanceService.applyPunch(req.user, { date, punchIn, punchOut, reason, note });
     res.status(201).json(result);
   } catch (err) {
     next(err);

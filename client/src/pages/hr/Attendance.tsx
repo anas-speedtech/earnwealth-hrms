@@ -55,7 +55,13 @@ function CellLegendTip() {
             <li>
               <span className="inline-block h-2.5 w-2.5 rounded-sm bg-emerald-100 ring-1 ring-inset ring-emerald-300" />{' '}
               <span className="font-medium text-slate-700">Green</span> — first in by 09:30 and last out at or after
-              18:30 (full day present).
+              18:30 (full day present — biometric device).
+            </li>
+            <li>
+              <span className="inline-block h-2.5 w-2.5 rounded-sm border border-dashed border-cyan-500 bg-teal-50" />{' '}
+              <span className="font-medium text-slate-700">Teal dashed (WFH* / Manual)</span> — applied later / HR-enabled
+              manual punch (still <span className="font-medium text-emerald-700">Payable</span> when status is Present).
+              Hover over the cell to view the employee's reason and payroll status.
             </li>
             <li>
               <span className="inline-block h-2.5 w-2.5 rounded-sm bg-orange-100 ring-1 ring-inset ring-orange-300" />{' '}
@@ -103,6 +109,14 @@ export default function HRAttendancePage() {
   // case-insensitively. Filtered client-side so it applies instantly to the
   // already-loaded matrix without a second fetch.
   const [employeeFilter, setEmployeeFilter] = useState('');
+  const [hoveredCell, setHoveredCell] = useState<{
+    employeeName: string;
+    employeeCode: string;
+    cell: MatrixDay;
+    x: number;
+    y: number;
+    placeAbove: boolean;
+  } | null>(null);
   const filteredRows = useMemo(() => {
     if (!matrix) return [];
     const q = employeeFilter.trim().toLowerCase();
@@ -262,28 +276,70 @@ export default function HRAttendancePage() {
 
     const isFhdl = cell.status === 'FHDL';
     const isShdl = cell.status === 'SHDL';
+    const isLateOrManual = Boolean(cell.appliedLater || cell.isManual);
+    const manualTag = cell.manualReason === 'WFH_APPLIED_LATER'
+      ? 'WFH*'
+      : cell.appliedLater
+        ? 'Late'
+        : cell.isManual
+          ? 'Manual'
+          : null;
 
     return (
       <div
         className={`flex min-h-[2.75rem] flex-col justify-between rounded-sm px-1.5 py-1 ${
-          isFhdl ? 'bg-orange-100 text-orange-900' : isShdl ? 'bg-amber-100 text-amber-900' : 'bg-emerald-100 text-emerald-900'
+          isFhdl
+            ? 'bg-orange-100 text-orange-900'
+            : isShdl
+              ? 'bg-amber-100 text-amber-900'
+              : isLateOrManual
+                ? 'border border-dashed border-cyan-500 bg-teal-50 text-teal-950'
+                : 'bg-emerald-100 text-emerald-900'
         }`}
       >
         <div className="space-y-px text-[10px] leading-tight tabular-nums">
-          {cell.in && <span>{cell.in}</span>}
-          {cell.out && <span>{cell.out}</span>}
+          {cell.in && <span className="block">{cell.in}</span>}
+          {cell.out && <span className="block">{cell.out}</span>}
         </div>
-        {(isFhdl || isShdl) && (
-          <div className="flex flex-wrap gap-0.5">
-            {cell.halfDayTags.map((tag) => (
-              <span key={tag} className={`rounded-sm px-1 text-[9px] font-semibold ${isShdl ? 'bg-amber-200/70 text-amber-700' : 'bg-orange-200/70 text-orange-700'}`}>
-                {tag}
-              </span>
-            ))}
-          </div>
-        )}
+        <div className="flex flex-wrap gap-0.5">
+          {(isFhdl || isShdl) && cell.halfDayTags.map((tag) => (
+            <span key={tag} className={`rounded-sm px-1 text-[9px] font-semibold ${isShdl ? 'bg-amber-200/70 text-amber-700' : 'bg-orange-200/70 text-orange-700'}`}>
+              {tag}
+            </span>
+          ))}
+          {manualTag && (
+            <span className="rounded-sm bg-cyan-600/15 px-1 text-[8px] font-semibold text-cyan-800">
+              {manualTag}
+            </span>
+          )}
+        </div>
       </div>
     );
+  };
+
+  const getPayrollStatusInfo = (cell: MatrixDay): { label: string; tone: string } => {
+    if (cell.onLeave) {
+      return { label: 'Leave (as per leave type)', tone: 'text-rose-700 bg-rose-50 ring-rose-200' };
+    }
+    if (cell.status === 'P') {
+      return { label: 'Payable (Full Day)', tone: 'text-emerald-700 bg-emerald-50 ring-emerald-200' };
+    }
+    if (cell.status === 'WFH' || cell.status === 'CO') {
+      return { label: 'Payable', tone: 'text-emerald-700 bg-emerald-50 ring-emerald-200' };
+    }
+    if (cell.status === 'FHDL' || cell.status === 'SHDL') {
+      return { label: 'Half-Day Payable (0.5 LWP)', tone: 'text-amber-700 bg-amber-50 ring-amber-200' };
+    }
+    if (cell.status === 'LWP') {
+      return { label: 'Unpaid (LWP)', tone: 'text-red-700 bg-red-50 ring-red-200' };
+    }
+    if (cell.compOffEligible) {
+      return { label: 'Comp-Off Eligible', tone: 'text-violet-700 bg-violet-50 ring-violet-200' };
+    }
+    if (cell.isOffDay) {
+      return { label: 'Weekly Off / Holiday (Paid)', tone: 'text-slate-600 bg-slate-50 ring-slate-200' };
+    }
+    return { label: 'No Attendance', tone: 'text-slate-600 bg-slate-50 ring-slate-200' };
   };
 
   const dayNumbers = useMemo(() => {
@@ -357,6 +413,9 @@ export default function HRAttendancePage() {
                   <span className="inline-block h-2.5 w-2.5 rounded-sm bg-emerald-100 ring-1 ring-inset ring-emerald-300" /> Present
                 </span>
                 <span className="flex items-center gap-1.5">
+                  <span className="inline-block h-2.5 w-2.5 rounded-sm border border-dashed border-cyan-500 bg-teal-50" /> Applied Later / Manual (Payable)
+                </span>
+                <span className="flex items-center gap-1.5">
                   <span className="inline-block h-2.5 w-2.5 rounded-sm bg-orange-100 ring-1 ring-inset ring-orange-300" /> Half day
                 </span>
                 <span className="flex items-center gap-1.5">
@@ -421,7 +480,24 @@ export default function HRAttendancePage() {
                           {row.name}
                         </td>
                         {row.days.map((cell) => (
-                          <td key={cell.day} onClick={() => toggleDayLock(row.employeeId, cell.day, Boolean(cell.hrLocked))} title={cell.hrLocked ? 'Locked by HR — click to unlock' : 'Click to lock attendance'} className={`min-w-[2.5rem] cursor-pointer px-0.5 py-1 ${cell.hrLocked ? 'ring-2 ring-inset ring-slate-500/60' : 'hover:ring-2 hover:ring-inset hover:ring-cyan-400/50'}`}>
+                          <td
+                            key={cell.day}
+                            onClick={() => toggleDayLock(row.employeeId, cell.day, Boolean(cell.hrLocked))}
+                            onMouseEnter={(e) => {
+                              const rect = e.currentTarget.getBoundingClientRect();
+                              const placeAbove = rect.top > 200;
+                              setHoveredCell({
+                                employeeName: row.name,
+                                employeeCode: row.employeeCode,
+                                cell,
+                                x: Math.min(window.innerWidth - 290, Math.max(12, rect.left + rect.width / 2 - 135)),
+                                y: placeAbove ? rect.top - 8 : rect.bottom + 8,
+                                placeAbove,
+                              });
+                            }}
+                            onMouseLeave={() => setHoveredCell(null)}
+                            className={`min-w-[2.5rem] cursor-pointer px-0.5 py-1 ${cell.hrLocked ? 'ring-2 ring-inset ring-slate-500/60' : 'hover:ring-2 hover:ring-inset hover:ring-cyan-400/50'}`}
+                          >
                             {renderDayCell(cell)}
                           </td>
                         ))}
@@ -435,6 +511,74 @@ export default function HRAttendancePage() {
             {!matrixLoading && matrix && matrix.rows.length > 0 && (
               <CellLegendTip />
             )}
+
+            {hoveredCell && (() => {
+              const { employeeName, employeeCode, cell, x, y, placeAbove } = hoveredCell;
+              const pay = getPayrollStatusInfo(cell);
+              const dateLabel = `${String(cell.day).padStart(2, '0')} ${MONTH_NAMES[month - 1].slice(0, 3)} ${year}`;
+              return (
+                <div
+                  style={{
+                    left: `${x}px`,
+                    top: `${y}px`,
+                    transform: placeAbove ? 'translateY(-100%)' : undefined,
+                  }}
+                  className="pointer-events-none fixed z-50 w-[270px] rounded-xl border border-slate-200 bg-white p-3 text-left shadow-[0_12px_32px_-8px_rgba(15,23,42,0.22)]"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div>
+                      <p className="text-[12px] font-semibold text-slate-900 leading-tight">{employeeName}</p>
+                      <p className="text-[10px] text-slate-400">{employeeCode} · {dateLabel}</p>
+                    </div>
+                    <span className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-semibold ring-1 ring-inset ${pay.tone}`}>
+                      {pay.label}
+                    </span>
+                  </div>
+
+                  {(cell.in || cell.out) && (
+                    <p className="mt-2 text-[11px] text-slate-600 tabular-nums">
+                      Punch: <span className="font-semibold text-slate-800">{cell.in || '—'} – {cell.out || '—'}</span>
+                    </p>
+                  )}
+
+                  {(cell.appliedLater || cell.isManual) ? (
+                    <div className="mt-2 rounded-lg border border-cyan-200 bg-cyan-50/70 px-2.5 py-1.5 text-[11px] text-cyan-950 space-y-0.5">
+                      <p className="font-semibold text-cyan-900">
+                        {cell.appliedLater
+                          ? cell.status === 'LWP'
+                            ? 'Applied Later (HR Enabled) — Unpaid (LWP)'
+                            : cell.status === 'FHDL' || cell.status === 'SHDL'
+                              ? 'Applied Later (HR Enabled) — Half-Day Payable'
+                              : 'Applied Later (HR Enabled) — Payable'
+                          : 'Manual Punch Entry'}
+                      </p>
+                      <p className="text-cyan-800">
+                        Reason:{' '}
+                        <span className="font-medium">
+                          {cell.manualReasonLabel || (cell.hrUnlocked ? 'HR-enabled manual attendance' : 'Manual WFH / self-punch')}
+                        </span>
+                      </p>
+                      {cell.manualNote && (
+                        <p className="text-cyan-700 italic">“{cell.manualNote}”</p>
+                      )}
+                      {cell.manualAppliedAt && (
+                        <p className="text-[10px] text-cyan-700/80">
+                          Entered: {new Date(cell.manualAppliedAt).toLocaleString('en-IN', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' })}
+                        </p>
+                      )}
+                    </div>
+                  ) : cell.hasPunch ? (
+                    <p className="mt-1.5 text-[11px] text-slate-500">Source: Biometric device import</p>
+                  ) : cell.hrUnlocked ? (
+                    <p className="mt-1.5 text-[11px] text-amber-700">Unlocked by HR — waiting for employee punch</p>
+                  ) : null}
+
+                  <p className="mt-2 border-t border-slate-100 pt-1.5 text-[10px] text-slate-400">
+                    {cell.hrLocked ? 'Locked by HR — click to unlock' : 'Click cell to lock attendance'}
+                  </p>
+                </div>
+              );
+            })()}
           </div>
         )}
 
