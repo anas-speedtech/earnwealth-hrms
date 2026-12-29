@@ -290,6 +290,8 @@ function AllRequestsPane() {
   const [rows, setRows] = useState<UnifiedRequestRow[]>([]);
   const [loading, setLoading] = useState(true);
   const [kindFilter, setKindFilter] = useState<'ALL' | 'LEAVE' | 'WFH' | 'COMPOFF'>('ALL');
+  const [employeeFilter, setEmployeeFilter] = useState('');
+  const [employeeSearch, setEmployeeSearch] = useState('');
   const [actingKey, setActingKey] = useState<string | null>(null);
   const [rejectTarget, setRejectTarget] = useState<UnifiedRequestRow | null>(null);
   const [rejectReason, setRejectReason] = useState('');
@@ -297,13 +299,35 @@ function AllRequestsPane() {
   const loadAll = async () => {
     setLoading(true);
     try {
-      const [leavesRes, wfhRes, compoffRes] = await Promise.all([
-        leaveService.getAllRequests({ page: 1 }).catch(() => ({ requests: [] })),
-        wfhService.listAll(1).catch(() => ({ requests: [] })),
+      const fetchAllLeaves = async () => {
+        const first = await leaveService.getAllRequests({ page: 1 }).catch(() => ({ requests: [], pagination: { pages: 1 } }));
+        const combined = [...(first.requests || [])];
+        const totalPages = Number((first.pagination as { pages?: number } | undefined)?.pages) || 1;
+        for (let p = 2; p <= totalPages; p += 1) {
+          const next = await leaveService.getAllRequests({ page: p }).catch(() => ({ requests: [] }));
+          combined.push(...(next.requests || []));
+        }
+        return combined;
+      };
+
+      const fetchAllWfh = async () => {
+        const first = await wfhService.listAll(1).catch(() => ({ requests: [], pagination: { pages: 1 } }));
+        const combined = [...(first.requests || [])];
+        const totalPages = Number((first.pagination as { pages?: number } | undefined)?.pages) || 1;
+        for (let p = 2; p <= totalPages; p += 1) {
+          const next = await wfhService.listAll(p).catch(() => ({ requests: [] }));
+          combined.push(...(next.requests || []));
+        }
+        return combined;
+      };
+
+      const [allLeaves, allWfh, compoffRes] = await Promise.all([
+        fetchAllLeaves(),
+        fetchAllWfh(),
         compoffService.listPendingCompOffLeaves().catch(() => []),
       ]);
 
-      const leaveRows: UnifiedRequestRow[] = ((leavesRes.requests || []) as unknown as LeaveTileRequest[]).map((r) => {
+      const leaveRows: UnifiedRequestRow[] = (allLeaves as unknown as LeaveTileRequest[]).map((r) => {
         const days = r.totalDays != null && Number.isFinite(Number(r.totalDays)) && Number(r.totalDays) > 0
           ? Number(r.totalDays)
           : fallbackDaysFromRange(r.startDate, r.endDate, r.isHalfDay);
@@ -322,7 +346,7 @@ function AllRequestsPane() {
         };
       });
 
-      const wfhRows: UnifiedRequestRow[] = (wfhRes.requests || []).map((w) => {
+      const wfhRows: UnifiedRequestRow[] = allWfh.map((w) => {
         const wAny = w as unknown as { employeeName?: string; employeeCode?: string; isHalfDay?: boolean; createdAt?: string };
         return {
           key: `wfh-${w.id}`,
@@ -410,7 +434,23 @@ function AllRequestsPane() {
     }
   };
 
-  const visibleRows = kindFilter === 'ALL' ? rows : rows.filter((r) => r.kind === kindFilter);
+  const employeeNames = useMemo(
+    () => Array.from(new Set(rows.map((r) => r.employeeName).filter((n) => n && n !== '—'))).sort((a, b) => a.localeCompare(b)),
+    [rows]
+  );
+
+  const employeeFilteredRows = useMemo(() => {
+    const q = employeeSearch.trim().toLowerCase();
+    return rows.filter((r) => {
+      if (employeeFilter && r.employeeName !== employeeFilter) return false;
+      if (q && !r.employeeName.toLowerCase().includes(q)) return false;
+      return true;
+    });
+  }, [rows, employeeFilter, employeeSearch]);
+
+  const visibleRows = kindFilter === 'ALL'
+    ? employeeFilteredRows
+    : employeeFilteredRows.filter((r) => r.kind === kindFilter);
 
   if (loading)
     return (
@@ -422,12 +462,12 @@ function AllRequestsPane() {
 
   return (
     <div className="space-y-4">
-      <div className="flex flex-wrap gap-2">
+      <div className="flex flex-wrap items-center gap-2">
         {([
-          ['ALL', `All (${rows.length})`],
-          ['LEAVE', `Leaves (${rows.filter((r) => r.kind === 'LEAVE').length})`],
-          ['WFH', `WFH (${rows.filter((r) => r.kind === 'WFH').length})`],
-          ['COMPOFF', `Comp-Off (${rows.filter((r) => r.kind === 'COMPOFF').length})`],
+          ['ALL', `All (${employeeFilteredRows.length})`],
+          ['LEAVE', `Leaves (${employeeFilteredRows.filter((r) => r.kind === 'LEAVE').length})`],
+          ['WFH', `WFH (${employeeFilteredRows.filter((r) => r.kind === 'WFH').length})`],
+          ['COMPOFF', `Comp-Off (${employeeFilteredRows.filter((r) => r.kind === 'COMPOFF').length})`],
         ] as ['ALL' | 'LEAVE' | 'WFH' | 'COMPOFF', string][]).map(([key, label]) => (
           <button
             key={key}
@@ -442,6 +482,36 @@ function AllRequestsPane() {
             {label}
           </button>
         ))}
+
+        <div className="flex flex-wrap items-center gap-2 sm:ml-2">
+          <select
+            aria-label="Filter by employee"
+            value={employeeFilter}
+            onChange={(e) => setEmployeeFilter(e.target.value)}
+            className="h-8 rounded-lg border border-slate-200 bg-white px-2.5 text-[12px] text-slate-700 shadow-sm outline-none transition focus:border-cyan-500 focus:ring-2 focus:ring-cyan-500/20"
+          >
+            <option value="">All Employees</option>
+            {employeeNames.map((name) => (
+              <option key={name} value={name}>{name}</option>
+            ))}
+          </select>
+          <input
+            type="text"
+            value={employeeSearch}
+            onChange={(e) => setEmployeeSearch(e.target.value)}
+            placeholder="Search employee name…"
+            className="h-8 w-44 rounded-lg border border-slate-200 bg-white px-2.5 text-[12px] text-slate-700 shadow-sm outline-none transition focus:border-cyan-500 focus:ring-2 focus:ring-cyan-500/20"
+          />
+          {(employeeFilter || employeeSearch) && (
+            <button
+              type="button"
+              onClick={() => { setEmployeeFilter(''); setEmployeeSearch(''); }}
+              className="text-[12px] font-medium text-cyan-700 hover:text-cyan-800"
+            >
+              Clear
+            </button>
+          )}
+        </div>
       </div>
 
       {visibleRows.length === 0 ? (
