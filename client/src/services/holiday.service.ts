@@ -8,8 +8,10 @@ export interface Holiday {
 }
 
 export const holidayService = {
-  async list(): Promise<Holiday[]> {
-    const { data } = await api.get<Holiday[]>('/holidays');
+  async list(year?: number): Promise<Holiday[]> {
+    const { data } = await api.get<Holiday[]>('/holidays', {
+      params: year ? { year } : undefined,
+    });
     return data;
   },
 };

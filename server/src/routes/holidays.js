@@ -23,7 +23,8 @@ router.use(authenticate);
 
 router.get('/holidays', authorize(Role.SUPER_ADMIN, Role.HR_ADMIN, Role.EMPLOYEE), async (req, res, next) => {
   try {
-    const holidays = await HolidayService.list(req.user);
+    const year = req.query.year ? Number(req.query.year) : undefined;
+    const holidays = await HolidayService.list(req.user, { year });
     res.json(holidays);
   } catch (err) {
     next(err);

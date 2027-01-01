@@ -15,6 +15,8 @@ const CARD =
 
 export default function SuperAdminHolidaysPage() {
   const { user, logout, isPersonalView } = useAuth();
+  const currentYear = new Date().getFullYear();
+  const [selectedYear, setSelectedYear] = useState<number>(currentYear);
   const [holidays, setHolidays] = useState<Holiday[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -27,12 +29,13 @@ export default function SuperAdminHolidaysPage() {
   const [fieldError, setFieldError] = useState<string | null>(null);
 
   const canManage = (user?.role === 'SUPER_ADMIN' || user?.role === 'HR_ADMIN') && !isPersonalView;
+  const yearOptions = [currentYear - 2, currentYear - 1, currentYear, currentYear + 1];
 
-  const load = async () => {
+  const load = async (yearToLoad = selectedYear) => {
     setIsLoading(true);
     setError(null);
     try {
-      const rows = await holidayService.list();
+      const rows = await holidayService.list(yearToLoad);
       setHolidays(rows);
     } catch {
       setError('Failed to load holidays.');
@@ -42,9 +45,9 @@ export default function SuperAdminHolidaysPage() {
   };
 
   useEffect(() => {
-    load();
+    void load(selectedYear);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [selectedYear]);
 
   const resetForm = () => {
     setEditingId(null);
@@ -74,10 +77,17 @@ export default function SuperAdminHolidaysPage() {
         await api.post('/holidays', payload);
       }
       toast.success(editingId ? 'Holiday updated.' : 'Holiday created.');
+      const savedYear = Number(formDate.slice(0, 4));
       resetForm();
-      load();
-    } catch {
-      setFieldError('Could not save the holiday. Check for duplicate dates.');
+      setShowForm(false);
+      if (savedYear && savedYear !== selectedYear) {
+        setSelectedYear(savedYear);
+      } else {
+        void load(selectedYear);
+      }
+    } catch (err: unknown) {
+      const msg = (err as { response?: { data?: { error?: { message?: string } } } })?.response?.data?.error?.message;
+      setFieldError(msg || 'Could not save the holiday. Check for duplicate dates.');
     } finally {
       setIsSubmitting(false);
     }
@@ -88,7 +98,7 @@ export default function SuperAdminHolidaysPage() {
     try {
       await api.delete(`/holidays/${holiday.id}`);
       toast.success('Holiday deleted.');
-      load();
+      void load(selectedYear);
     } catch {
       setError('Could not delete the holiday.');
     }
@@ -100,10 +110,27 @@ export default function SuperAdminHolidaysPage() {
 
   return (
     <DashboardShell role="SUPER_ADMIN" userName={displayName} userEmail={user?.email || ''} onLogout={logout}>
-      <Header title="Holidays" subtitle="Company holiday calendar" />
+      <Header title="Holidays" subtitle={`Company holiday calendar — ${selectedYear}`} />
       <div className="p-6 max-w-6xl">
-        {canManage && (
-          <div className="mb-4">
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <label htmlFor="holiday-year" className="text-[12px] font-medium text-slate-600">Year</label>
+            <select
+              id="holiday-year"
+              value={selectedYear}
+              onChange={(e) => setSelectedYear(Number(e.target.value))}
+              className="h-9 rounded-lg border border-slate-200 bg-white px-3 text-[13px] font-medium text-slate-700 shadow-sm outline-none transition focus:border-cyan-500 focus:ring-4 focus:ring-cyan-500/10"
+            >
+              {yearOptions.map((y) => (
+                <option key={y} value={y}>{y}</option>
+              ))}
+            </select>
+            <span className="text-[12px] text-slate-400">
+              {holidays.length} holiday{holidays.length === 1 ? '' : 's'}
+            </span>
+          </div>
+
+          {canManage && (
             <Button
               variant={showForm ? 'secondary' : 'primary'}
               onClick={() => {
@@ -118,8 +145,8 @@ export default function SuperAdminHolidaysPage() {
                 <span className="inline-flex items-center gap-1"><Plus size={14} /> New Holiday</span>
               )}
             </Button>
-          </div>
-        )}
+          )}
+        </div>
 
         {showForm && canManage && (
           <div className={`mb-6 p-4 sm:p-5 ${CARD}`}>
@@ -174,6 +201,15 @@ export default function SuperAdminHolidaysPage() {
         {isLoading ? (
           <div className="flex items-center justify-center gap-2.5 py-12 text-[13px] text-slate-500">
             <Spinner size="md" /> Loading…
+          </div>
+        ) : holidays.length === 0 ? (
+          <div className={`p-10 text-center ${CARD}`}>
+            <p className="text-[14px] font-semibold text-slate-800">No holidays added for {selectedYear} yet</p>
+            <p className="mt-1 text-[12px] text-slate-500">
+              {canManage
+                ? 'Recurring holidays carry forward automatically. Click "New Holiday" to add year-specific holidays.'
+                : 'Your HR team will publish the holiday calendar for this year shortly.'}
+            </p>
           </div>
         ) : (
           <div className={`overflow-x-auto ${CARD}`}>

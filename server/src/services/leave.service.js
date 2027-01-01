@@ -59,8 +59,13 @@ function probationStatus(joiningDate) {
 // no holiday calendar table is wired up yet; the hook is here so counts stay
 // correct once one exists.
 async function loadHolidaySet(prismaClient) {
+  try {
+    const { HolidayService } = require('./holiday.service');
+    const istYear = new Date(Date.now() + 5.5 * 3600 * 1000).getUTCFullYear();
+    await HolidayService.ensureRecurringForYear(prismaClient, istYear);
+  } catch { /* non-fatal on mock prisma */ }
   const rows = await prismaClient.$queryRawUnsafe(
-    'SELECT date FROM holidays WHERE isActive = 1'
+    'SELECT date FROM holidays'
   ).catch(() => []);
   return new Set(rows.map((r) => formatDateKey(new Date(r.date))));
 }

@@ -204,7 +204,11 @@ class AttendanceService {
     ).catch(() => []);
 
     // Holidays listed in the month (off-day detection for comp-off
-    // eligibility). Matched by IST date key.
+    // eligibility). Ensure recurring holidays exist for this year first.
+    try {
+      const { HolidayService } = require('./holiday.service');
+      await HolidayService.ensureRecurringForYear(prisma, yearNum);
+    } catch { /* non-fatal on mock prisma */ }
     const holidays = await prisma.$queryRawUnsafe(
       `SELECT date FROM holidays WHERE date >= ? AND date < ?`,
       new Date(Date.UTC(yearNum, monthNum - 1, 1, 0, 0, 0)),
@@ -843,7 +847,11 @@ class AttendanceService {
       if (dayNum >= 1 && dayNum <= daysInMonth) wfhDays.add(dayNum);
     }
 
-    // Holidays in the month.
+    // Holidays in the month (ensure recurring holidays exist for this year).
+    try {
+      const { HolidayService } = require('./holiday.service');
+      await HolidayService.ensureRecurringForYear(prisma, yearNum);
+    } catch { /* non-fatal on mock prisma */ }
     const holidays = await prisma.$queryRawUnsafe(
       'SELECT date, name FROM holidays WHERE date >= ? AND date < ?',
       monthStart,
